@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from "firebase/auth";
+import { downloadMidiTrackFile } from "./audio/midiExporter";
+import {
+  computeWaveformPeaks,
   packageRenderedTrackBuffer,
   renderSynthTrackBuffer,
   renderTrackStemsZip,
@@ -19,15 +27,27 @@ import { PlayerBar } from "./components/PlayerBar";
 import { SoundtrackGallery } from "./components/SoundtrackGallery";
 import { SynthConsole } from "./components/SynthConsole";
 import { DEFAULT_SYNTH_PARAMS } from "./data/presets";
+import { auth, googleProvider } from "./firebase";
+import {
+  deleteCloudPreset,
+  deleteCloudTrack,
+  fetchUserCloudPresets,
+  fetchUserCloudTracks,
+  saveCloudPreset,
+  saveCloudTrack,
+  upsertUserProfile,
+} from "./services/cloudLibrary";
 import {
   ActiveThemeSource,
   AudioExportFormat,
+  CustomSynthPreset,
   GeneratedTrack,
   PreviewInstrumentId,
   SynthParams,
 } from "./types/solaris";
 
 const TRACKS_STORAGE_KEY = "solaris_saved_tracks_v1";
+const PRESETS_STORAGE_KEY = "solaris_custom_presets_v1";
 
 function inferLegacyFormat(
   format?: unknown,
@@ -117,10 +137,42 @@ function loadSavedTracksFromStorage(): GeneratedTrack[] {
   }
 }
 
+function loadSavedPresetsFromStorage(): CustomSynthPreset[] {
+  try {
+    const raw = window.localStorage.getItem(PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is CustomSynthPreset =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as CustomSynthPreset).id === "string" &&
+          typeof (item as CustomSynthPreset).name === "string"
+      )
+      .slice(0, 16)
+      .map((p) => ({
+        ...p,
+        params: sanitizeEngineParams(p.params),
+      }));
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [tracks, setTracks] = useState<GeneratedTrack[]>(() =>
     loadSavedTracksFromStorage()
   );
+  const [customPresets, setCustomPresets] = useState<CustomSynthPreset[]>(() =>
+    loadSavedPresetsFromStorage()
+  );
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+
   const [loadingTrackId, setLoadingTrackId] = useState<string | null>(null);
   const [downloadingStemsId, setDownloadingStemsId] = useState<string | null>(
     null
@@ -134,6 +186,7 @@ export default function App() {
   });
   const [isThemePlaying, setIsThemePlaying] = useState<boolean>(false);
   const [isLooping, setIsLooping] = useState<boolean>(true);
+  const [crossfadeEnabled, setCrossfadeEnabled] = useState<boolean>(true);
   const [volume, setVolume] = useState<number>(DEFAULT_SYNTH_PARAMS.masterVolume);
   const [synthParams, setSynthParams] = useState<SynthParams>(
     DEFAULT_SYNTH_PARAMS
@@ -141,16 +194,24 @@ export default function App() {
   const [activeAnalyser, setActiveAnalyser] = useState<AnalyserNode | null>(
     null
   );
+  const [activeWaveformPeaks, setActiveWaveformPeaks] = useState<
+    number[] | undefined
+  >(undefined);
   const [trackCurrentTime, setTrackCurrentTime] = useState<number>(0);
   const [trackDuration, setTrackDuration] = useState<number>(0);
   const [remixDraft, setRemixDraft] = useState<RemixDraftSeed | null>(null);
 
   const trackBuffersRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const waveformPeaksMapRef = useRef<Map<string, number[]>>(new Map());
 
   const synthParamsRef = useRef<SynthParams>(synthParams);
   synthParamsRef.current = synthParams;
   const tracksRef = useRef<GeneratedTrack[]>(tracks);
   tracksRef.current = tracks;
+  const customPresetsRef = useRef<CustomSynthPreset[]>(customPresets);
+  customPresetsRef.current = customPresets;
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
   const activeSourceRef = useRef<ActiveThemeSource>(activeSource);
   activeSourceRef.current = activeSource;
   const isThemePlayingRef = useRef<boolean>(isThemePlaying);
@@ -159,6 +220,8 @@ export default function App() {
   volumeRef.current = volume;
   const isLoopingRef = useRef<boolean>(isLooping);
   isLoopingRef.current = isLooping;
+  const crossfadeEnabledRef = useRef<boolean>(crossfadeEnabled);
+  crossfadeEnabledRef.current = crossfadeEnabled;
   const loadingTrackIdRef = useRef<string | null>(loadingTrackId);
   loadingTrackIdRef.current = loadingTrackId;
 
@@ -194,7 +257,190 @@ export default function App() {
     }
   }, [tracks]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        PRESETS_STORAGE_KEY,
+        JSON.stringify(customPresets.slice(0, 16))
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [customPresets]);
+
+  const syncCloudForUser = useCallback(async (signedUser: User) => {
+    if (!signedUser.uid) return;
+    setIsSyncingCloud(true);
+    setCloudSyncError(null);
+
+    try {
+      await upsertUserProfile(signedUser);
+      const [remoteTracks, remotePresets] = await Promise.all([
+        fetchUserCloudTracks(signedUser.uid),
+        fetchUserCloudPresets(signedUser.uid),
+      ]);
+
+      const remoteTrackIds = new Set(remoteTracks.map((rt) => rt.id));
+      const localTracks = tracksRef.current;
+
+      // Upload local-only tracks when emailVerified
+      if (signedUser.emailVerified) {
+        const localOnly = localTracks.filter((lt) => !remoteTrackIds.has(lt.id));
+        await Promise.all(
+          localOnly.slice(0, 8).map(async (lt) => {
+            await saveCloudTrack(signedUser.uid, lt);
+          })
+        );
+      }
+
+      const localById = new Map(localTracks.map((lt) => [lt.id, lt]));
+      const mergedTracksMap = new Map<string, GeneratedTrack>();
+
+      for (const lt of localTracks) {
+        mergedTracksMap.set(lt.id, {
+          ...lt,
+          syncedInCloud:
+            remoteTrackIds.has(lt.id) ||
+            Boolean(signedUser.emailVerified) ||
+            lt.syncedInCloud,
+          ownerId: lt.ownerId ?? signedUser.uid,
+        });
+      }
+      for (const rt of remoteTracks) {
+        const existingLocal = localById.get(rt.id);
+        if (existingLocal) {
+          mergedTracksMap.set(rt.id, {
+            ...rt,
+            audioUrl: existingLocal.audioUrl,
+            cachedInDb: existingLocal.cachedInDb,
+            syncedInCloud: true,
+          });
+        } else {
+          mergedTracksMap.set(rt.id, {
+            ...rt,
+            syncedInCloud: true,
+          });
+        }
+      }
+      setTracks(Array.from(mergedTracksMap.values()).slice(0, 24));
+
+      // Merge Presets
+      const remotePresetIds = new Set(remotePresets.map((rp) => rp.id));
+      const localPresets = customPresetsRef.current;
+      if (signedUser.emailVerified) {
+        const localOnlyPresets = localPresets.filter(
+          (lp) => !remotePresetIds.has(lp.id)
+        );
+        await Promise.all(
+          localOnlyPresets.slice(0, 8).map(async (lp) => {
+            await saveCloudPreset(signedUser.uid, lp);
+          })
+        );
+      }
+
+      const mergedPresetsMap = new Map<string, CustomSynthPreset>();
+      for (const lp of localPresets) {
+        mergedPresetsMap.set(lp.id, {
+          ...lp,
+          syncedInCloud:
+            remotePresetIds.has(lp.id) ||
+            Boolean(signedUser.emailVerified) ||
+            lp.syncedInCloud,
+        });
+      }
+      for (const rp of remotePresets) {
+        mergedPresetsMap.set(rp.id, {
+          ...rp,
+          syncedInCloud: true,
+        });
+      }
+      setCustomPresets(Array.from(mergedPresetsMap.values()).slice(0, 16));
+    } catch {
+      setCloudSyncError(
+        "Não foi possível sincronizar todas as faixas com a nuvem neste momento."
+      );
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        void syncCloudForUser(nextUser);
+      }
+    });
+    return () => unsubscribe();
+  }, [syncCloudForUser]);
+
+  const handleSignInGoogle = useCallback(async () => {
+    setCloudSyncError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code)
+          : "";
+      if (code === "auth/popup-closed-by-user") return;
+      if (code === "auth/popup-blocked") {
+        setCloudSyncError(
+          "O navegador bloqueou a janela do Google. Permita pop-ups para entrar com sua conta."
+        );
+        return;
+      }
+      setCloudSyncError(
+        "Não foi possível conectar com a conta Google agora. Tente novamente."
+      );
+    }
+  }, []);
+
+  const handleSignOutGoogle = useCallback(async () => {
+    setCloudSyncError(null);
+    try {
+      await signOut(auth);
+    } catch {
+      setCloudSyncError("Erro ao desconectar a conta Google.");
+    }
+  }, []);
+
+  const handleSyncCloudNow = useCallback(() => {
+    const current = userRef.current;
+    if (current) {
+      void syncCloudForUser(current);
+    }
+  }, [syncCloudForUser]);
+
+  const handleSaveCustomPreset = useCallback((preset: CustomSynthPreset) => {
+    const signedUser = userRef.current;
+    const enriched: CustomSynthPreset = {
+      ...preset,
+      syncedInCloud: Boolean(signedUser?.emailVerified),
+    };
+    setCustomPresets((prev) => [enriched, ...prev].slice(0, 16));
+
+    if (signedUser?.emailVerified) {
+      void saveCloudPreset(signedUser.uid, enriched).catch(() => {
+        setCloudSyncError(
+          "Preset salvo localmente, mas houve uma falha ao enviar para a nuvem."
+        );
+      });
+    }
+  }, []);
+
+  const handleDeleteCustomPreset = useCallback((presetId: string) => {
+    setCustomPresets((prev) => prev.filter((p) => p.id !== presetId));
+    const signedUser = userRef.current;
+    if (signedUser?.emailVerified) {
+      void deleteCloudPreset(signedUser.uid, presetId).catch(() => undefined);
+    }
+  }, []);
+
   const trackDuckTimerRef = useRef<number | null>(null);
+  const backgroundCacheTimerRef = useRef<number | null>(null);
+  const backgroundReadyTimerRef = useRef<number | null>(null);
   const playRequestSeqRef = useRef<number>(0);
 
   const clearTrackDuckTimer = useCallback(() => {
@@ -203,6 +449,24 @@ export default function App() {
       trackDuckTimerRef.current = null;
     }
   }, []);
+
+  const clearBackgroundTimers = useCallback(() => {
+    if (backgroundCacheTimerRef.current !== null) {
+      window.clearTimeout(backgroundCacheTimerRef.current);
+      backgroundCacheTimerRef.current = null;
+    }
+    if (backgroundReadyTimerRef.current !== null) {
+      window.clearTimeout(backgroundReadyTimerRef.current);
+      backgroundReadyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearTrackDuckTimer();
+      clearBackgroundTimers();
+    };
+  }, [clearTrackDuckTimer, clearBackgroundTimers]);
 
   const stopAllAudio = useCallback(() => {
     playRequestSeqRef.current++;
@@ -514,8 +778,15 @@ export default function App() {
           ? solarisSynth.getTrackOffsetSeconds()
           : 0;
 
+      let peaks = waveformPeaksMapRef.current.get(ready.id);
+      if (!peaks) {
+        peaks = computeWaveformPeaks(buffer, 96);
+        waveformPeaksMapRef.current.set(ready.id, peaks);
+      }
+
       solarisSynth.stop();
       setActiveSource({ kind: "track", trackId: ready.id });
+      setActiveWaveformPeaks(peaks);
       setTrackDuration(buffer.duration);
       setTrackCurrentTime(startOffset);
 
@@ -523,9 +794,10 @@ export default function App() {
         offsetSeconds: startOffset,
         loop: isLoopingRef.current,
         volume: volumeRef.current,
+        crossfadeSeconds: crossfadeEnabledRef.current ? 1.6 : 0,
         onProgress: (currentSec, durationSec) => {
           setTrackCurrentTime(currentSec);
-          setTrackDuration(durationSec);
+          setTrackDuration((prev) => (prev === durationSec ? prev : durationSec));
         },
         onEnded: () => {
           setIsThemePlaying(false);
@@ -536,7 +808,15 @@ export default function App() {
       setIsThemePlaying(true);
 
       if (!ready.audioUrl || !ready.cachedInDb) {
-        void ensureTrackAudioReady(ready.id, ready, true);
+        if (backgroundReadyTimerRef.current !== null) {
+          window.clearTimeout(backgroundReadyTimerRef.current);
+        }
+        backgroundReadyTimerRef.current = window.setTimeout(() => {
+          backgroundReadyTimerRef.current = null;
+          if (playRequestSeqRef.current === requestSeq) {
+            void ensureTrackAudioReady(ready.id, ready, true);
+          }
+        }, 450);
       }
     },
     [clearTrackDuckTimer, ensureTrackBufferForPlay, ensureTrackAudioReady]
@@ -647,23 +927,57 @@ export default function App() {
     (track: GeneratedTrack, audioBuffer?: AudioBuffer, audioBlob?: Blob) => {
       if (audioBuffer) {
         trackBuffersRef.current.set(track.id, audioBuffer);
+        waveformPeaksMapRef.current.set(
+          track.id,
+          computeWaveformPeaks(audioBuffer, 96)
+        );
       }
-      if (audioBlob) {
-        void putCachedTrackAudio({
-          id: track.id,
-          blob: audioBlob,
-          mimeType: track.mimeType,
-          fileExtension: track.fileExtension ?? "mp3",
-          byteLength: track.byteLength,
-          savingsPercent: track.savingsPercent ?? 0,
-          engineLabel: track.engineLabel,
-          actualDurationSeconds: track.durationSeconds,
-          format: track.format ?? "mp3",
-          updatedAt: Date.now(),
+
+      const signedUser = userRef.current;
+      const trackToSave: GeneratedTrack = {
+        ...track,
+        syncedInCloud: Boolean(signedUser?.emailVerified),
+        ownerId: signedUser?.uid ?? track.ownerId,
+      };
+
+      setTracks((prev) => [trackToSave, ...prev]);
+      void playGeneratedTrack(trackToSave.id, trackToSave);
+
+      if (signedUser?.emailVerified) {
+        void saveCloudTrack(signedUser.uid, trackToSave).catch(() => {
+          setTracks((prev) =>
+            prev.map((item) =>
+              item.id === trackToSave.id
+                ? { ...item, syncedInCloud: false }
+                : item
+            )
+          );
+          setCloudSyncError(
+            "Faixa salva no navegador, mas houve erro ao sincronizar na nuvem."
+          );
         });
       }
-      setTracks((prev) => [track, ...prev]);
-      void playGeneratedTrack(track.id, track);
+
+      if (audioBlob) {
+        if (backgroundCacheTimerRef.current !== null) {
+          window.clearTimeout(backgroundCacheTimerRef.current);
+        }
+        backgroundCacheTimerRef.current = window.setTimeout(() => {
+          backgroundCacheTimerRef.current = null;
+          void putCachedTrackAudio({
+            id: trackToSave.id,
+            blob: audioBlob,
+            mimeType: trackToSave.mimeType,
+            fileExtension: trackToSave.fileExtension ?? "mp3",
+            byteLength: trackToSave.byteLength,
+            savingsPercent: trackToSave.savingsPercent ?? 0,
+            engineLabel: trackToSave.engineLabel,
+            actualDurationSeconds: trackToSave.durationSeconds,
+            format: trackToSave.format ?? "mp3",
+            updatedAt: Date.now(),
+          });
+        }, 320);
+      }
     },
     [playGeneratedTrack]
   );
@@ -721,13 +1035,14 @@ export default function App() {
         target.mimeType
       ),
       sourceTitle: target.title,
+      coverSeed: target.coverSeed,
       nonce: Date.now(),
     });
 
     document
       .getElementById("sintetizador")
       ?.scrollIntoView({ behavior: "smooth" });
-  }, []);
+  }, [clearTrackDuckTimer]);
 
   const handleDownloadTrack = useCallback(
     async (trackId: string) => {
@@ -812,10 +1127,32 @@ export default function App() {
     }
   }, [downloadingStemsId]);
 
+  const handleDownloadMidi = useCallback((trackId: string) => {
+    const target = tracksRef.current.find((t) => t.id === trackId);
+    if (!target) return;
+    const recipe = sanitizeEngineParams(
+      target.synthParams,
+      parseFiniteNumber(target.bpm, DEFAULT_SYNTH_PARAMS.tempoBpm),
+      target.timbre
+    );
+    const safeDuration = Math.min(
+      180,
+      Math.max(4, parseFiniteNumber(target.durationSeconds, 30))
+    );
+    downloadMidiTrackFile(recipe, target.title, safeDuration);
+  }, []);
+
   const handleDeleteTrack = useCallback(
     (trackId: string) => {
       trackBuffersRef.current.delete(trackId);
+      waveformPeaksMapRef.current.delete(trackId);
       void deleteCachedTrackAudio(trackId);
+
+      const signedUser = userRef.current;
+      if (signedUser?.emailVerified) {
+        void deleteCloudTrack(signedUser.uid, trackId).catch(() => undefined);
+      }
+
       if (
         activeSourceRef.current.kind === "track" &&
         activeSourceRef.current.trackId === trackId
@@ -823,6 +1160,7 @@ export default function App() {
         stopAllAudio();
         solarisSynth.stopTrackBuffer();
         setActiveSource({ kind: "synth" });
+        setActiveWaveformPeaks(undefined);
       }
       setTracks((prev) => {
         const target = prev.find((t) => t.id === trackId);
@@ -839,10 +1177,26 @@ export default function App() {
     setIsLooping((prev) => !prev);
   }, []);
 
+  const handleToggleCrossfade = useCallback(() => {
+    setCrossfadeEnabled((prev) => !prev);
+  }, []);
+
   const handleJumpToSynth = useCallback(() => {
     document
       .getElementById("sintetizador")
       ?.scrollIntoView({ behavior: "smooth" });
+  }, []);
+
+  const handleBeforeGenerate = useCallback(() => {
+    solarisSynth.unlockAudio();
+  }, []);
+
+  const handleDismissPlaybackError = useCallback(() => {
+    setPlaybackError(null);
+  }, []);
+
+  const handleDismissCloudError = useCallback(() => {
+    setCloudSyncError(null);
   }, []);
 
   return (
@@ -902,9 +1256,7 @@ export default function App() {
           onJumpToSynth={handleJumpToSynth}
           onApplyPresetToSynth={handleChangeSynthParams}
           onApplyPromptAndPlay={handleApplyPromptAndPlay}
-          onBeforeGenerate={() => {
-            solarisSynth.unlockAudio();
-          }}
+          onBeforeGenerate={handleBeforeGenerate}
           onTrackGenerated={handleTrackGenerated}
         />
 
@@ -918,6 +1270,10 @@ export default function App() {
           }
           onToggleSynthPlay={handleToggleSynthPlayFromConsole}
           onResetParams={handleResetSynthParams}
+          customPresets={customPresets}
+          onSaveCustomPreset={handleSaveCustomPreset}
+          onDeleteCustomPreset={handleDeleteCustomPreset}
+          isSignedIn={Boolean(user)}
         />
 
         <SoundtrackGallery
@@ -928,10 +1284,19 @@ export default function App() {
           downloadingStemsId={downloadingStemsId}
           stemsProgressText={stemsProgressText}
           playbackError={playbackError}
-          onDismissError={() => setPlaybackError(null)}
+          authReady={authReady}
+          user={user}
+          isSyncingCloud={isSyncingCloud}
+          cloudSyncError={cloudSyncError}
+          onDismissCloudError={handleDismissCloudError}
+          onSignInGoogle={() => void handleSignInGoogle()}
+          onSignOutGoogle={() => void handleSignOutGoogle()}
+          onSyncCloudNow={handleSyncCloudNow}
+          onDismissError={handleDismissPlaybackError}
           onPlayTrack={handleGalleryPlay}
           onEditInSynth={handleEditTrackInSynth}
           onDownloadTrack={handleDownloadTrack}
+          onDownloadMidi={handleDownloadMidi}
           onDownloadStems={handleDownloadStems}
           onDeleteTrack={handleDeleteTrack}
         />
@@ -940,7 +1305,7 @@ export default function App() {
       <footer className="border-t border-white/10 py-5 px-6">
         <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <span>Estúdio Musical · Síntese e Exportação no Navegador</span>
-          <span>MP3 · FLAC · Opus · WAV · Stems (.zip)</span>
+          <span>MP3 · FLAC · Opus · WAV · MIDI · Stems (.zip)</span>
         </div>
       </footer>
 
@@ -955,6 +1320,9 @@ export default function App() {
         onChangeVolume={handleChangeVolume}
         isLooping={isLooping}
         onToggleLoop={handleToggleLoop}
+        crossfadeEnabled={crossfadeEnabled}
+        onToggleCrossfade={handleToggleCrossfade}
+        waveformPeaks={activeWaveformPeaks}
         trackCurrentTime={trackCurrentTime}
         trackDuration={trackDuration}
         onSeekTrack={handleSeekTrack}

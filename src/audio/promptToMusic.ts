@@ -225,6 +225,19 @@ export function interpretMusicPrompt(
     "sonar",
     "etere",
   ]);
+  const isFactorioStyle = hasAny(text, [
+    "factorio",
+    "fabrica",
+    "automac",
+    "mecanic",
+    "engrenag",
+    "esteira",
+    "refinaria",
+    "poluic",
+    "solaris",
+    "sentient",
+    "industrial",
+  ]);
   const wantsCleanStudio = hasAny(text, [
     "limp",
     "estudio",
@@ -259,6 +272,48 @@ export function interpretMusicPrompt(
     "comeca devagar",
     "gradual",
   ]);
+  const wantsDelay = hasAny(text, [
+    "delay",
+    "eco",
+    "ecos",
+    "ping-pong",
+    "ping pong",
+    "repetic",
+  ]);
+  const wantsDryFx = hasAny(text, ["seco", "sem eco", "sem delay"]);
+  const wantsDrive = hasAny(text, [
+    "drive",
+    "distorc",
+    "satur",
+    "sujo",
+    "rasgad",
+    "analogic",
+    "valvul",
+    "quente",
+  ]);
+  const wantsSwing = hasAny(text, [
+    "swing",
+    "groove",
+    "balanc",
+    "jazz",
+    "funk",
+    "sincop",
+  ]);
+  const wantsStraight = hasAny(text, [
+    "reto",
+    "duro",
+    "quantiz",
+    "robotic",
+    "quadrad",
+  ]);
+  const wantsLfo = hasAny(text, [
+    "lfo",
+    "wah",
+    "pulsant",
+    "filtro movel",
+    "oscilant",
+    "wobble",
+  ]);
 
   let tempoBpm = 76;
   let progressionIndex = 0; // 0: Am9 contemplative
@@ -282,6 +337,11 @@ export function interpretMusicPrompt(
   let bassGain = 0.52;
   let fluteGain = 0.34;
   let drumsGain = 0.5;
+  let swingAmount = 0.08;
+  let delayMix = 0.46;
+  let driveAmount = 0;
+  let lfoDepth = 0.28;
+  let lfoRateHz = 0.15;
   let recommendedMode: "seamless-loop" | "cinematic" = "seamless-loop";
 
   const summary: string[] = [];
@@ -422,9 +482,154 @@ export function interpretMusicPrompt(
     summary.push("Ambiência ampla com textura atmosférica");
   }
 
+  let useCustomDrumPattern = false;
+  let customDrumPattern: SynthParams["customDrumPattern"];
+  let sectionTimeline: SynthParams["sectionTimeline"];
+
+  if (isFactorioStyle && !isLofi) {
+    progressionIndex = isSadOrDark || isFrenetic ? 6 : 3;
+    tempoBpm = isFrenetic ? 104 : isSadOrDark ? 86 : 78;
+    filterCutoff = isMetallic ? 1850 : 1140;
+    reverbMix = Math.max(reverbMix, 0.72);
+    synthTimbre = isMetallic ? "fm-bells" : "orbital-bass";
+    rhythmStyle = isOrchestral ? "orchestral" : "electronic";
+    studioFinish = "deep-space";
+    arpPatternMode = "pendulum";
+    melodyDensity = isFrenetic ? "rich" : "balanced";
+    synthPadMix = Math.max(synthPadMix, 0.72);
+    subDroneGain = Math.max(subDroneGain, 0.76);
+    cosmicWindGain = Math.max(cosmicWindGain, 0.58);
+    sonarPulseGain = Math.max(sonarPulseGain, 0.68);
+    arpeggioGain = Math.max(arpeggioGain, 0.68);
+    bassGain = Math.max(bassGain, 0.68);
+    guitarGain = Math.max(guitarGain, 0.52);
+    pianoGain = Math.min(pianoGain, 0.44);
+    fluteGain = Math.min(fluteGain, 0.14);
+    acousticGuitarGain = Math.min(acousticGuitarGain, 0.15);
+    drumsGain = isFrenetic ? 0.68 : 0.48;
+    swingAmount = wantsSwing ? 0.24 : 0.04;
+    delayMix = wantsDryFx ? 0.15 : 0.56;
+    driveAmount = Math.max(driveAmount, isFrenetic ? 0.34 : 0.22);
+    lfoDepth = Math.max(lfoDepth, 0.42);
+    lfoRateHz = 0.18;
+    useCustomDrumPattern = true;
+    customDrumPattern = {
+      kick: [
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        true,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+      ],
+      snare: [
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+      ],
+      hat: [
+        true,
+        false,
+        true,
+        true,
+        true,
+        false,
+        true,
+        false,
+        true,
+        true,
+        true,
+        false,
+        true,
+        false,
+        true,
+        true,
+      ],
+    };
+    sectionTimeline = {
+      A: ["pad", "sub", "wind", "sonar", "arp"],
+      B: ["pad", "sub", "wind", "sonar", "arp", "bass", "guitar", "drums"],
+      climax: [
+        "pad",
+        "sub",
+        "wind",
+        "sonar",
+        "arp",
+        "bass",
+        "guitar",
+        "piano",
+        "violin",
+        "drums",
+      ],
+      bridge: ["pad", "sub", "wind", "sonar", "piano", "guitar"],
+    };
+    summary.push(
+      "Clima espacial industrial com arpejo mecânico (estilo Factorio)"
+    );
+  }
+
   if (wantsCleanStudio) {
     studioFinish = "clean-studio";
     summary.push("Acabamento Estúdio Limpo");
+  }
+
+  if (wantsDryFx) {
+    delayMix = 0.05;
+    summary.push("Mixagem seca sem ecos longos");
+  } else if (wantsDelay) {
+    delayMix = 0.72;
+    summary.push("Eco/Delay estéreo acentuado");
+  } else if (isLofi) {
+    delayMix = 0.22;
+  }
+
+  if (wantsDrive) {
+    driveAmount = Math.max(driveAmount, 0.48);
+    summary.push("Drive analógico e saturação quente");
+  } else if (isHeavyRock) {
+    driveAmount = Math.max(driveAmount, 0.28);
+  } else if (isElectronic) {
+    driveAmount = Math.max(driveAmount, 0.14);
+  }
+
+  if (wantsSwing) {
+    swingAmount = Math.max(swingAmount, 0.34);
+    summary.push("Groove com balanço (Swing)");
+  } else if (isLofi && !wantsStraight) {
+    swingAmount = Math.max(swingAmount, 0.26);
+  } else if (wantsStraight) {
+    swingAmount = 0;
+  }
+
+  if (wantsLfo) {
+    lfoDepth = Math.max(lfoDepth, 0.76);
+    lfoRateHz = isFrenetic ? 1.8 : 0.65;
+    summary.push("Modulação LFO pulsante no filtro");
+  } else if (isSpacey) {
+    lfoDepth = Math.max(lfoDepth, 0.46);
   }
 
   const noDrums = hasAny(text, ["sem bateria", "sem batida", "sem percuss"]);
@@ -568,6 +773,16 @@ export function interpretMusicPrompt(
       bassGain,
       fluteGain,
       drumsGain,
+      swingAmount,
+      delayMix,
+      driveAmount,
+      lfoDepth,
+      lfoRateHz,
+      useCustomDrumPattern,
+      customDrumPattern,
+      useCustomMelodySteps: false,
+      useCustomBassSteps: false,
+      sectionTimeline,
       melodySeed: currentSeed + 1,
       soloedInstruments: [],
       mutedInstruments: [],

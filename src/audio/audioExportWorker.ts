@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { ExportMode } from "../types/solaris";
+import { AudioExportFormat, ExportMode, SynthParams } from "../types/solaris";
 import {
   encodePcmToFlacArrayBuffer,
   encodePcmToMp3ArrayBuffer,
@@ -8,6 +8,7 @@ import {
   optimizeRawAudio,
   quantizeFloatToPcm16,
 } from "./audioEncodingCore";
+import { renderPureJsPcmMix } from "./pureJsTrackRenderer";
 
 export type WorkerEncodeTask =
   | "ping"
@@ -15,7 +16,9 @@ export type WorkerEncodeTask =
   | "flac"
   | "wav"
   | "optimize-float"
-  | "flac-from-float";
+  | "flac-from-float"
+  | "render-pcm"
+  | "render-and-encode";
 
 export interface AudioExportWorkerRequest {
   id: number;
@@ -24,6 +27,9 @@ export interface AudioExportWorkerRequest {
   rightBuffer: ArrayBuffer;
   sampleRate: number;
   exportMode: ExportMode;
+  exportFormat?: AudioExportFormat;
+  synthParams?: SynthParams;
+  targetDurationSeconds?: number;
 }
 
 export type AudioExportWorkerResponse =
@@ -33,6 +39,7 @@ export type AudioExportWorkerResponse =
       task: WorkerEncodeTask;
       frameCount: number;
       sampleRate: number;
+      actualDurationSeconds?: number;
       encodedBuffer?: ArrayBuffer;
       leftFloatBuffer?: ArrayBuffer;
       rightFloatBuffer?: ArrayBuffer;
@@ -46,7 +53,17 @@ export type AudioExportWorkerResponse =
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
 ctx.onmessage = (ev: MessageEvent<AudioExportWorkerRequest>) => {
-  const { id, task, leftBuffer, rightBuffer, sampleRate, exportMode } = ev.data;
+  const {
+    id,
+    task,
+    leftBuffer,
+    rightBuffer,
+    sampleRate,
+    exportMode,
+    exportFormat,
+    synthParams,
+    targetDurationSeconds,
+  } = ev.data;
 
   try {
     if (task === "ping") {
@@ -58,6 +75,92 @@ ctx.onmessage = (ev: MessageEvent<AudioExportWorkerRequest>) => {
         sampleRate,
       };
       ctx.postMessage(response);
+      return;
+    }
+
+    if (task === "render-pcm") {
+      if (!synthParams) {
+        throw new Error("Parâmetros de síntese ausentes");
+      }
+      const rendered = renderPureJsPcmMix(
+        synthParams,
+        targetDurationSeconds ?? 30,
+        exportMode,
+        exportFormat ?? "mp3"
+      );
+      const outLeft = rendered.left.buffer as ArrayBuffer;
+      const outRight = rendered.right.buffer as ArrayBuffer;
+      const response: AudioExportWorkerResponse = {
+        id,
+        ok: true,
+        task,
+        frameCount: rendered.left.length,
+        sampleRate: rendered.sampleRate,
+        actualDurationSeconds: rendered.actualDurationSeconds,
+        leftFloatBuffer: outLeft,
+        rightFloatBuffer: outRight,
+      };
+      ctx.postMessage(response, [outLeft, outRight]);
+      return;
+    }
+
+    if (task === "render-and-encode") {
+      if (!synthParams) {
+        throw new Error("Parâmetros de síntese ausentes");
+      }
+      const targetFormat =
+        exportFormat === "mp3" || exportFormat === "wav" || exportFormat === "flac"
+          ? exportFormat
+          : "mp3";
+      const rendered = renderPureJsPcmMix(
+        synthParams,
+        targetDurationSeconds ?? 30,
+        exportMode,
+        targetFormat
+      );
+      const optimized = optimizeRawAudio(
+        rendered.left,
+        rendered.right,
+        rendered.sampleRate,
+        exportMode,
+        {
+          needFloat: true,
+          needPcm16: true,
+        }
+      );
+      const encodedBuffer =
+        targetFormat === "wav"
+          ? encodePcmToWavArrayBuffer(
+              optimized.leftPcm16,
+              optimized.rightPcm16,
+              optimized.sampleRate
+            )
+          : targetFormat === "mp3"
+            ? encodePcmToMp3ArrayBuffer(
+                optimized.leftPcm16,
+                optimized.rightPcm16,
+                optimized.sampleRate
+              )
+            : encodePcmToFlacArrayBuffer(
+                optimized.leftPcm16,
+                optimized.rightPcm16,
+                optimized.sampleRate
+              );
+      const outLeft = optimized.leftFloat.buffer as ArrayBuffer;
+      const outRight = optimized.rightFloat.buffer as ArrayBuffer;
+      const response: AudioExportWorkerResponse = {
+        id,
+        ok: true,
+        task,
+        frameCount: optimized.frameCount,
+        sampleRate: optimized.sampleRate,
+        actualDurationSeconds:
+          Math.round((optimized.frameCount / optimized.sampleRate) * 10) / 10,
+        encodedBuffer,
+        leftFloatBuffer: outLeft,
+        rightFloatBuffer: outRight,
+      };
+      ctx.postMessage(response, [encodedBuffer, outLeft, outRight]);
       return;
     }
 

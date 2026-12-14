@@ -47,6 +47,8 @@ Regras:
 - Se o pedido excluir um instrumento (ex: "sem bateria", "só piano"), zere os instrumentos excluídos (0).
 - Ajuste tempoBpm entre 48 e 140 conforme a energia desejada.
 - Ajuste filterCutoff (180 a 4200 Hz) para som mais abafado/quente ou mais brilhante/metálico.
+- Ajuste também swingAmount (0 a 0.6 para groove/balanço), delayMix (0 a 0.85 para eco estéreo), driveAmount (0 a 1 para saturação analógica/industrial), lfoDepth (0 a 1 para movimento do filtro) e lfoRateHz (0.08 a 8 Hz para velocidade do LFO).
+- Se o pedido mencionar "Factorio", "fábrica" ou "industrial/mecânico", use escala Ré Dórico (3) ou Si Menor (6), timbre "orbital-bass" ou "fm-bells", ritmo "electronic", acabamento "deep-space", andamento 72-90 BPM, subDroneGain/sonarPulseGain/cosmicWindGain/arpeggioGain elevados, driveAmount ~0.25, delayMix ~0.55 e guitarra limpa moderada.
 - Retorne um título curto e criativo em português em suggestedTitle e uma lista de 2 a 4 tópicos curtos em appliedSummary explicando as escolhas musicais.`;
 
 interface CachedPromptResult {
@@ -201,6 +203,11 @@ async function generatePromptArrangementWithRetry(
               bassGain: { type: Type.NUMBER },
               fluteGain: { type: Type.NUMBER },
               drumsGain: { type: Type.NUMBER },
+              swingAmount: { type: Type.NUMBER },
+              delayMix: { type: Type.NUMBER },
+              driveAmount: { type: Type.NUMBER },
+              lfoDepth: { type: Type.NUMBER },
+              lfoRateHz: { type: Type.NUMBER },
             },
           },
         },
@@ -319,6 +326,11 @@ async function createServer() {
         bassGain: clamp(parsed.bassGain, 0, 1, 0.52),
         fluteGain: clamp(parsed.fluteGain, 0, 1, 0.3),
         drumsGain: clamp(parsed.drumsGain, 0, 1, 0.5),
+        swingAmount: clamp(parsed.swingAmount, 0, 0.6, 0.08),
+        delayMix: clamp(parsed.delayMix, 0, 0.85, 0.46),
+        driveAmount: clamp(parsed.driveAmount, 0, 1, 0),
+        lfoDepth: clamp(parsed.lfoDepth, 0, 1, 0.28),
+        lfoRateHz: clamp(parsed.lfoRateHz, 0.08, 8, 0.15),
         melodySeed: currentSeed + 1,
         soloedInstruments: [],
         mutedInstruments: [],

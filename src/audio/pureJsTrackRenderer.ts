@@ -143,6 +143,19 @@ function isAudible(id: PreviewInstrumentId, params: SynthParams): boolean {
   return true;
 }
 
+function isAudibleInSection(
+  id: PreviewInstrumentId,
+  section: PureJsSection,
+  params: SynthParams
+): boolean {
+  if (!isAudible(id, params)) return false;
+  const tl = params.sectionTimeline;
+  if (!tl) return true;
+  const allowed = tl[section];
+  if (!Array.isArray(allowed)) return true;
+  return allowed.includes(id);
+}
+
 function effGain(
   id: PreviewInstrumentId,
   rawGain: number,
@@ -269,12 +282,243 @@ function getTimbreTable(
   }
 }
 
+const PURE_DRUM_HIT_CACHE = new Map<string, Float32Array<ArrayBuffer>>();
+
+export function synthesizePureJsDrumHitPcm(
+  id: PureJsDrumHitId,
+  sampleRate: number
+): Float32Array<ArrayBuffer> {
+  const key = `${sampleRate}:${id}`;
+  const cached = PURE_DRUM_HIT_CACHE.get(key);
+  if (cached) return cached;
+
+  const makeBuf = (sec: number) =>
+    new Float32Array(new ArrayBuffer(Math.max(64, Math.ceil(sampleRate * sec)) * 4));
+  let rng = (0x6d2b79f5 ^ (id.length * 0x1b873593)) | 0;
+  const nextWhite = () => {
+    rng ^= rng << 13;
+    rng ^= rng >>> 17;
+    rng ^= rng << 5;
+    return rng * 4.656612873077393e-10;
+  };
+
+  let out: Float32Array<ArrayBuffer>;
+
+  const renderKick = (
+    durSec: number,
+    fStart: number,
+    fEnd: number,
+    sweepSec: number,
+    attackSec: number,
+    withClick: boolean,
+    lpCutoffHz?: number
+  ) => {
+    const buf = makeBuf(durSec);
+    let phase = 0;
+    let clickPhase = 0;
+    let lpState = 0;
+    const lpAlpha = lpCutoffHz
+      ? (2 * Math.PI * lpCutoffHz) / (2 * Math.PI * lpCutoffHz + sampleRate)
+      : 1;
+    const logRatio = Math.log(fEnd / fStart);
+    for (let i = 0; i < buf.length; i++) {
+      const t = i / sampleRate;
+      const frac = Math.min(1, t / sweepSec);
+      const f = fStart * Math.exp(logRatio * frac);
+      phase += (2 * Math.PI * f) / sampleRate;
+      const env =
+        t < attackSec
+          ? t / attackSec
+          : Math.exp(-((t - attackSec) * 6.4) / Math.max(0.05, durSec - attackSec));
+      let sample = Math.sin(phase) * env;
+      if (withClick && t < 0.036) {
+        const cFrac = Math.min(1, t / 0.024);
+        const cf = 840 * Math.exp(Math.log(160 / 840) * cFrac);
+        clickPhase += cf / sampleRate;
+        const tri = 4 * Math.abs((clickPhase % 1) - 0.5) - 1;
+        const cEnv = t < 0.004 ? t / 0.004 : Math.exp(-((t - 0.004) * 8) / 0.032);
+        sample += tri * cEnv * 0.34;
+      }
+      if (lpCutoffHz) {
+        lpState += lpAlpha * (sample - lpState);
+        buf[i] = lpState;
+      } else {
+        buf[i] = sample;
+      }
+    }
+    return buf;
+  };
+
+  const renderMetallicHat = (
+    durSec: number,
+    peak: number,
+    hpHz: number
+  ) => {
+    const buf = makeBuf(durSec);
+    const rc = 1 / (2 * Math.PI * hpHz);
+    const dt = 1 / sampleRate;
+    const alpha = rc / (rc + dt);
+    let prevIn = 0;
+    let prevOut = 0;
+    let pA = 0;
+    let pB = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const t = i / sampleRate;
+      pA = (pA + 3040 / sampleRate) % 1;
+      pB = (pB + 4510 / sampleRate) % 1;
+      const sqA = pA < 0.5 ? 1 : -1;
+      const sqB = pB < 0.5 ? 1 : -1;
+      const raw = nextWhite() + 0.24 * (sqA + sqB);
+      const hp = alpha * (prevOut + raw - prevIn);
+      prevIn = raw;
+      prevOut = hp;
+      const env =
+        t < 0.003
+          ? t / 0.003
+          : Math.exp(-((t - 0.003) * 7.5) / Math.max(0.02, durSec - 0.003));
+      buf[i] = hp * peak * env;
+    }
+    return buf;
+  };
+
+  const renderBandpassNoise = (
+    durSec: number,
+    centerHz: number,
+    q: number,
+    attackSec: number,
+    peak: number,
+    bodySweep?: { fStart: number; fEnd: number; sweepSec: number; level: number; dur: number }
+  ) => {
+    const buf = makeBuf(durSec);
+    const w0 = (2 * Math.PI * centerHz) / sampleRate;
+    const alpha = Math.sin(w0) / (2 * q);
+    const b0 = alpha;
+    const b2 = -alpha;
+    const a0 = 1 + alpha;
+    const a1 = -2 * Math.cos(w0);
+    const a2 = 1 - alpha;
+    let x1 = 0;
+    let x2 = 0;
+    let y1 = 0;
+    let y2 = 0;
+    let bodyPhase = 0;
+
+    for (let i = 0; i < buf.length; i++) {
+      const t = i / sampleRate;
+      const x0 = nextWhite();
+      const y0 = (b0 * x0 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+      x2 = x1;
+      x1 = x0;
+      y2 = y1;
+      y1 = y0;
+
+      const nEnv =
+        t < attackSec
+          ? t / attackSec
+          : Math.exp(-((t - attackSec) * 6.8) / Math.max(0.04, durSec - attackSec));
+      let sample = y0 * nEnv * peak;
+
+      if (bodySweep && t < bodySweep.dur) {
+        const frac = Math.min(1, t / bodySweep.sweepSec);
+        const bf =
+          bodySweep.fStart *
+          Math.exp(Math.log(bodySweep.fEnd / bodySweep.fStart) * frac);
+        bodyPhase += bf / sampleRate;
+        const tri = 4 * Math.abs((bodyPhase % 1) - 0.5) - 1;
+        const bEnv =
+          t < 0.005
+            ? t / 0.005
+            : Math.exp(-((t - 0.005) * 6.8) / Math.max(0.04, bodySweep.dur - 0.005));
+        sample += tri * bEnv * bodySweep.level;
+      }
+
+      buf[i] = sample;
+    }
+    return buf;
+  };
+
+  switch (id) {
+    case "rock-kick":
+      out = renderKick(0.28, 155, 46, 0.11, 0.006, true);
+      break;
+    case "rock-snare":
+      out = renderBandpassNoise(0.24, 2250, 0.72, 0.005, 0.44, {
+        fStart: 225,
+        fEnd: 134,
+        sweepSec: 0.09,
+        level: 0.34,
+        dur: 0.16,
+      });
+      break;
+    case "rock-snare-fill":
+      out = renderBandpassNoise(0.22, 2250, 0.72, 0.005, 0.27, {
+        fStart: 225,
+        fEnd: 134,
+        sweepSec: 0.09,
+        level: 0.21,
+        dur: 0.15,
+      });
+      break;
+    case "rock-snare-ghost":
+      out = renderBandpassNoise(0.12, 2100, 0.7, 0.005, 0.11);
+      break;
+    case "elec-kick":
+      out = renderKick(0.25, 142, 43, 0.085, 0.004, false);
+      break;
+    case "elec-clap":
+      out = renderBandpassNoise(0.19, 1850, 0.85, 0.004, 0.44);
+      break;
+    case "lofi-kick":
+      out = renderKick(0.27, 112, 46, 0.12, 0.01, false, 260);
+      break;
+    case "lofi-snare":
+      out = renderBandpassNoise(0.16, 1400, 0.8, 0.008, 0.3);
+      break;
+    case "lofi-ghost":
+      out = renderBandpassNoise(0.1, 1150, 0.8, 0.008, 0.13);
+      break;
+    case "orch-timp-a":
+      out = renderKick(0.62, 92, 52, 0.24, 0.018, false);
+      break;
+    case "orch-timp-b":
+      out = renderKick(0.62, 78, 52, 0.24, 0.018, false);
+      break;
+    case "orch-cym":
+      out = renderBandpassNoise(1.2, 5800, 0.65, 0.28, 0.17);
+      break;
+    case "orch-roll":
+      out = renderBandpassNoise(0.18, 1750, 1.1, 0.01, 0.2);
+      break;
+    case "hat-elec-open":
+      out = renderMetallicHat(0.13, 0.17, 7200);
+      break;
+    case "hat-elec-closed":
+      out = renderMetallicHat(0.055, 0.085, 7200);
+      break;
+    case "hat-lofi":
+      out = renderMetallicHat(0.085, 0.08, 5400);
+      break;
+    case "hat-rock-down":
+      out = renderMetallicHat(0.1, 0.16, 6600);
+      break;
+    case "hat-rock-up":
+      out = renderMetallicHat(0.06, 0.09, 6600);
+      break;
+    case "hat-rock-crash":
+      out = renderMetallicHat(0.86, 0.17, 4800);
+      break;
+  }
+
+  PURE_DRUM_HIT_CACHE.set(key, out);
+  return out;
+}
+
 export function renderPureJsPcmMix(
   params: SynthParams,
   targetDurationSeconds: number,
   exportMode: ExportMode,
   exportFormat: AudioExportFormat,
-  getDrumHitPcm: (id: PureJsDrumHitId, sampleRate: number) => Float32Array
+  getDrumHitPcm: (id: PureJsDrumHitId, sampleRate: number) => Float32Array = synthesizePureJsDrumHitPcm
 ): PureJsPcmRenderResult {
   const sampleRate = exportFormat === "opus-webm" ? 48000 : 44100;
   const density: MelodyDensity = params.melodyDensity ?? "balanced";
@@ -336,7 +580,13 @@ export function renderPureJsPcmMix(
   const hasFlute = effFlute > 0.01;
   const hasDrums = effDrums > 0.01;
   const hasReverb = params.reverbMix > 0.005;
-  const needsDelay = hasArp || hasSonar || hasGuitar || hasPiano || hasFlute;
+  const delayMix = Math.max(0, Math.min(0.85, params.delayMix ?? 0.46));
+  const driveAmt = Math.max(0, Math.min(1, params.driveAmount ?? 0));
+  const lfoDepthAmt = Math.max(0, Math.min(1, params.lfoDepth ?? 0.28));
+  const lfoRateRaw = Math.max(0.08, Math.min(8, params.lfoRateHz ?? 0.15));
+  const swing = Math.max(0, Math.min(0.6, params.swingAmount ?? 0.08));
+  const needsDelay =
+    delayMix > 0.005 && (hasArp || hasSonar || hasGuitar || hasPiano || hasFlute);
 
   const reverbSendL = hasReverb ? new Float32Array(totalFrames) : undefined;
   const reverbSendR = hasReverb ? new Float32Array(totalFrames) : undefined;
@@ -350,10 +600,18 @@ export function renderPureJsPcmMix(
     CHORD_PROGRESSIONS.length;
   const prog = CHORD_PROGRESSIONS[safeProgIndex];
 
-  // 1) Pad + Sub synthesis (sample-accurate glide across chords)
+  const bedOverlapSamples =
+    exportMode === "seamless-loop"
+      ? Math.min(totalFrames - loopFrames, Math.floor(0.12 * sampleRate))
+      : 0;
+  const bedEndFrame =
+    exportMode === "seamless-loop"
+      ? Math.min(totalFrames, loopFrames + bedOverlapSamples)
+      : Math.min(totalFrames, Math.floor(alignedDuration * sampleRate));
+
+  // 1) Pad + Sub synthesis (sample-accurate glide across chords + constant-energy loop crossfade)
   if (hasPad || hasSub) {
     const chordFrames = Math.max(1, Math.floor(chordBarSec * sampleRate));
-    const alignedFrames = Math.min(totalFrames, Math.floor(alignedDuration * sampleRate));
     const voiceCount = prog.chords[0].length;
     const padPhasesA = new Float64Array(voiceCount);
     const padPhasesB = new Float64Array(voiceCount);
@@ -395,12 +653,20 @@ export function renderPureJsPcmMix(
     let lastChordIdx = 0;
 
     const glideAlpha = 1 - Math.exp(-1 / (0.85 * sampleRate));
+    const secGlideAlpha = 1 - Math.exp(-1 / (0.12 * sampleRate));
+    const barSamples = Math.max(1, Math.floor((beatSec * 4) * sampleRate));
+    let padSecMult = isAudibleInSection("pad", getSection(0, structure), params) ? 1 : 0;
+    let subSecMult = isAudibleInSection("sub", getSection(0, structure), params) ? 1 : 0;
     const voiceAmp = (params.synthTimbre === "fm-bells" ? 0.09 : 0.12) * effPad * 0.24;
-    const padFadeSamples = Math.floor(0.08 * sampleRate);
 
     let padLp = 0;
     const lpCutoff = Math.max(200, Math.min(5200, params.filterCutoff));
-    const padLpAlpha = (2 * Math.PI * lpCutoff) / (2 * Math.PI * lpCutoff + sampleRate);
+    let padLpAlpha = (2 * Math.PI * lpCutoff) / (2 * Math.PI * lpCutoff + sampleRate);
+    const lfoSpan = lfoDepthAmt * Math.max(220, lpCutoff * 0.65);
+    const effectiveLfoRate =
+      exportMode === "seamless-loop"
+        ? Math.max(1, Math.round(lfoRateRaw * alignedDuration)) / alignedDuration
+        : lfoRateRaw;
     let subLp = 0;
     const subLpAlpha = (2 * Math.PI * 240) / (2 * Math.PI * 240 + sampleRate);
 
@@ -410,7 +676,26 @@ export function renderPureJsPcmMix(
     let spreadIdxL = 0;
     let spreadIdxR = 0;
 
-    for (let i = 0; i < alignedFrames; i++) {
+    const hasTimeline = Boolean(params.sectionTimeline);
+    let padSecTarget = padSecMult;
+    let subSecTarget = subSecMult;
+    let nextSectionFrame = barSamples;
+    let padSectionBar = 0;
+
+    for (let i = 0; i < bedEndFrame; i++) {
+      if (lfoDepthAmt > 0.005 && (i & 31) === 0) {
+        const modCutoff = Math.max(
+          160,
+          Math.min(
+            5400,
+            lpCutoff +
+              Math.sin((2 * Math.PI * effectiveLfoRate * i) / sampleRate) * lfoSpan
+          )
+        );
+        padLpAlpha =
+          (2 * Math.PI * modCutoff) / (2 * Math.PI * modCutoff + sampleRate);
+      }
+
       const chordIdx = Math.floor(i / chordFrames) % prog.chords.length;
       if (chordIdx !== lastChordIdx) {
         lastChordIdx = chordIdx;
@@ -432,6 +717,29 @@ export function renderPureJsPcmMix(
         targetSubFreqs[2] = chord[0];
       }
 
+      if (hasTimeline) {
+        if (i >= nextSectionFrame) {
+          padSectionBar++;
+          nextSectionFrame += barSamples;
+          const curSection = getSection(padSectionBar, structure);
+          padSecTarget = isAudibleInSection("pad", curSection, params) ? 1 : 0;
+          subSecTarget = isAudibleInSection("sub", curSection, params) ? 1 : 0;
+        }
+        padSecMult += (padSecTarget - padSecMult) * secGlideAlpha;
+        subSecMult += (subSecTarget - subSecMult) * secGlideAlpha;
+      }
+
+      let fadeMult = 1;
+      if (bedOverlapSamples > 0) {
+        if (i < bedOverlapSamples) {
+          fadeMult = 0.5 - 0.5 * Math.cos((Math.PI * i) / bedOverlapSamples);
+        } else if (i >= loopFrames) {
+          fadeMult =
+            1 -
+            (0.5 - 0.5 * Math.cos((Math.PI * (i - loopFrames)) / bedOverlapSamples));
+        }
+      }
+
       if (hasPad) {
         let sum = 0;
         for (let v = 0; v < voiceCount; v++) {
@@ -445,11 +753,7 @@ export function renderPureJsPcmMix(
             sampleTable(tbl.secondary, padPhasesB[v]);
         }
 
-        const fadeMult =
-          exportMode === "seamless-loop" && i > alignedFrames - padFadeSamples
-            ? Math.max(0, (alignedFrames - i) / padFadeSamples)
-            : 1;
-        const dryPad = sum * voiceAmp * fadeMult;
+        const dryPad = sum * voiceAmp * fadeMult * padSecMult;
         padLp += padLpAlpha * (dryPad - padLp);
 
         const dL = spreadDelayL[spreadIdxL];
@@ -485,11 +789,7 @@ export function renderPureJsPcmMix(
           effSub *
           0.26;
         subLp += subLpAlpha * (rawSub - subLp);
-        const fadeMult =
-          exportMode === "seamless-loop" && i > alignedFrames - padFadeSamples
-            ? Math.max(0, (alignedFrames - i) / padFadeSamples)
-            : 1;
-        const val = subLp * fadeMult;
+        const val = subLp * fadeMult * subSecMult;
         dryL[i] += val;
         dryR[i] += val;
         if (reverbSendL && reverbSendR) {
@@ -502,8 +802,6 @@ export function renderPureJsPcmMix(
 
   // 2) Cosmic wind
   if (hasWind) {
-    const alignedFrames = Math.min(totalFrames, Math.floor(alignedDuration * sampleRate));
-    const windFadeSamples = Math.floor(0.1 * sampleRate);
     let rng = 0x243f6a88 | 0;
     let brown = 0;
     let bpLp = 0;
@@ -512,8 +810,16 @@ export function renderPureJsPcmMix(
     const windGain = effWind * 0.18;
     const lpAlpha = (2 * Math.PI * 720) / (2 * Math.PI * 720 + sampleRate);
     const hpAlpha = 1 / (1 + (2 * Math.PI * 220) / sampleRate);
+    const secGlideAlpha = 1 - Math.exp(-1 / (0.12 * sampleRate));
+    const barSamples = Math.max(1, Math.floor((beatSec * 4) * sampleRate));
+    let windSecMult = isAudibleInSection("wind", getSection(0, structure), params) ? 1 : 0;
 
-    for (let i = 0; i < alignedFrames; i++) {
+    const hasWindTimeline = Boolean(params.sectionTimeline);
+    let windSecTarget = windSecMult;
+    let nextWindBarFrame = barSamples;
+    let windSectionBar = 0;
+
+    for (let i = 0; i < bedEndFrame; i++) {
       rng ^= rng << 13;
       rng ^= rng >>> 17;
       rng ^= rng << 5;
@@ -524,13 +830,29 @@ export function renderPureJsPcmMix(
       bpHp = hpAlpha * (bpHp + bpLp - prevIn);
       prevIn = bpLp;
 
-      const fadeMult =
-        exportMode === "seamless-loop" && i > alignedFrames - windFadeSamples
-          ? Math.max(0, (alignedFrames - i) / windFadeSamples)
-          : 1;
+      if (hasWindTimeline) {
+        if (i >= nextWindBarFrame) {
+          windSectionBar++;
+          nextWindBarFrame += barSamples;
+          const curSection = getSection(windSectionBar, structure);
+          windSecTarget = isAudibleInSection("wind", curSection, params) ? 1 : 0;
+        }
+        windSecMult += (windSecTarget - windSecMult) * secGlideAlpha;
+      }
+
+      let fadeMult = 1;
+      if (bedOverlapSamples > 0) {
+        if (i < bedOverlapSamples) {
+          fadeMult = 0.5 - 0.5 * Math.cos((Math.PI * i) / bedOverlapSamples);
+        } else if (i >= loopFrames) {
+          fadeMult =
+            1 -
+            (0.5 - 0.5 * Math.cos((Math.PI * (i - loopFrames)) / bedOverlapSamples));
+        }
+      }
       const pan = Math.sin((2 * Math.PI * 0.045 * i) / sampleRate) * 0.65;
       const [gL, gR] = panGains(pan);
-      const v = bpHp * windGain * fadeMult;
+      const v = bpHp * windGain * fadeMult * windSecMult;
       dryL[i] += v * gL;
       dryR[i] += v * gR;
       if (reverbSendL && reverbSendR) {
@@ -835,6 +1157,7 @@ export function renderPureJsPcmMix(
   };
 
   // 3) Grid & Melodic Instruments
+  const sixteenthSec = beatSec / 4;
   const eighthSec = beatSec / 2;
   const stopGridAt =
     exportMode === "cinematic"
@@ -843,7 +1166,12 @@ export function renderPureJsPcmMix(
         : structure === "epic-finale"
           ? alignedDuration - 3.2
           : alignedDuration - 2.4
-      : alignedDuration - 0.25;
+      : alignedDuration;
+  const loopTotalSteps =
+    exportMode === "seamless-loop"
+      ? Math.max(32, Math.round(alignedDuration / sixteenthSec))
+      : Math.max(1, Math.floor((stopGridAt - 0.015) / sixteenthSec) + 1);
+  const gridStartOffsetSec = 0.012;
 
   if (hasArp) {
     const seq = buildMelodySequence(
@@ -854,19 +1182,50 @@ export function renderPureJsPcmMix(
     const isBell = params.synthTimbre === "fm-bells";
     const arpGain = effArp * 0.28;
     let arpIdx = 0;
-    let arpStep = 0;
 
-    for (let t = 0.15; t < stopGridAt; t += eighthSec) {
-      const section = getSection(Math.floor(arpStep / 8), structure);
-      const curStep = arpStep++;
-      if (density === "minimal" && curStep % 2 === 1) continue;
-      if (density === "balanced" && section === "bridge" && curStep % 2 === 1)
+    const customMelody =
+      params.useCustomMelodySteps &&
+      Array.isArray(params.customMelodySteps) &&
+      (params.customMelodySteps.length === 8 ||
+        params.customMelodySteps.length === 16)
+        ? params.customMelodySteps
+        : null;
+
+    for (let curStep = 0; curStep < loopTotalSteps; curStep++) {
+      const step16 = curStep % 16;
+      const curStep8 = curStep >> 1;
+      const swingOffsetSec =
+        step16 % 2 === 1
+          ? sixteenthSec * swing * 0.58
+          : step16 % 4 === 2
+            ? sixteenthSec * swing * 0.24
+            : 0;
+      const t = gridStartOffsetSec + curStep * sixteenthSec + swingOffsetSec;
+      if (t >= stopGridAt - 0.01) break;
+      if (customMelody && customMelody.length === 8 && curStep % 2 !== 0) {
         continue;
+      }
+      const section = getSection(Math.floor(curStep / 16), structure);
+      if (!isAudibleInSection("arp", section, params)) continue;
+      if (!customMelody) {
+        if (curStep % 2 !== 0) continue;
+        if (density === "minimal" && curStep8 % 2 === 1) continue;
+        if (density === "balanced" && section === "bridge" && curStep8 % 2 === 1)
+          continue;
+      }
 
-      const note = seq[arpIdx % seq.length];
+      let note: { freq: number; label: string };
+      if (customMelody) {
+        const idx =
+          customMelody[customMelody.length === 8 ? curStep8 % 8 : step16];
+        if (typeof idx !== "number" || idx < 0) continue;
+        note = prog.scalePool[Math.floor(idx) % prog.scalePool.length];
+      } else {
+        note = seq[arpIdx % seq.length];
+      }
       const arpFreq =
-        (section === "climax" || (density === "rich" && curStep % 4 === 0)) &&
-        curStep % 2 === 0 &&
+        (section === "climax" || (density === "rich" && curStep8 % 4 === 0)) &&
+        curStep8 % 2 === 0 &&
         note.freq * 2 <= 2100
           ? note.freq * 2
           : note.freq;
@@ -897,7 +1256,16 @@ export function renderPureJsPcmMix(
 
   if (hasGrid) {
     const acousticOffsets: Record<number, number> = { 1: 1, 3: 2, 4: 4, 7: 3 };
-    let gridStep = 0;
+    const customBass =
+      params.useCustomBassSteps &&
+      Array.isArray(params.customBassSteps) &&
+      (params.customBassSteps.length === 8 || params.customBassSteps.length === 16)
+        ? params.customBassSteps
+        : null;
+    const customDrums =
+      params.useCustomDrumPattern && params.customDrumPattern
+        ? params.customDrumPattern
+        : null;
 
     const triggerDrum = (
       id: PureJsDrumHitId,
@@ -920,15 +1288,34 @@ export function renderPureJsPcmMix(
       );
     };
 
-    for (let t = 0.05; t < stopGridAt; t += eighthSec) {
-      const stepInBar = gridStep % 8;
-      const barIndex = Math.floor(gridStep / 8);
+    for (let gridStep = 0; gridStep < loopTotalSteps; gridStep++) {
+      const step16 = gridStep % 16;
+      const stepInBar = step16 >> 1;
+      const isEighthBeat = gridStep % 2 === 0;
+      const gridStep8 = gridStep >> 1;
+      const swingOffsetSec =
+        step16 % 2 === 1
+          ? sixteenthSec * swing * 0.58
+          : step16 % 4 === 2
+            ? sixteenthSec * swing * 0.24
+            : 0;
+      const t = gridStartOffsetSec + gridStep * sixteenthSec + swingOffsetSec;
+      if (t >= stopGridAt - 0.01) break;
+      const barIndex = Math.floor(gridStep / 16);
       const section = getSection(barIndex, structure);
-      const activeChordIdx = Math.floor(t / chordBarSec) % prog.chords.length;
+      const activeChordIdx = Math.floor(gridStep / 32) % prog.chords.length;
       const activeChord = prog.chords[activeChordIdx];
-      const useStagedEntry = exportMode === "cinematic" && structure !== "steady";
+      const useStagedEntry =
+        !params.sectionTimeline &&
+        exportMode === "cinematic" &&
+        structure !== "steady";
 
-      if (hasGuitar && t >= (useStagedEntry ? chordBarSec * 0.5 : 0)) {
+      if (
+        isEighthBeat &&
+        hasGuitar &&
+        isAudibleInSection("guitar", section, params) &&
+        t >= (useStagedEntry ? chordBarSec * 0.5 : 0)
+      ) {
         const rootFreq = activeChord[0];
         if (section === "bridge" && barIndex % 4 < 2) {
           if (stepInBar === 0 || stepInBar === 4) {
@@ -996,7 +1383,12 @@ export function renderPureJsPcmMix(
         }
       }
 
-      if (hasAcoustic && !(density === "minimal" && stepInBar === 7)) {
+      if (
+        isEighthBeat &&
+        hasAcoustic &&
+        isAudibleInSection("acousticGuitar", section, params) &&
+        !(density === "minimal" && stepInBar === 7)
+      ) {
         const noteIdx =
           (section === "climax" || density === "rich") && stepInBar === 6
             ? 0
@@ -1019,7 +1411,7 @@ export function renderPureJsPcmMix(
         }
       }
 
-      if (hasPiano) {
+      if (isEighthBeat && hasPiano && isAudibleInSection("piano", section, params)) {
         if (stepInBar === 0) {
           const notes =
             section === "climax" || section === "B" || density === "rich"
@@ -1073,47 +1465,79 @@ export function renderPureJsPcmMix(
         }
       }
 
-      if (
-        hasBass &&
-        (stepInBar === 0 || stepInBar === 3 || stepInBar === 4 || stepInBar === 6) &&
-        !(density === "minimal" && stepInBar !== 0 && stepInBar !== 4) &&
-        !(section === "bridge" && barIndex % 4 < 2 && stepInBar !== 0)
-      ) {
+      if (hasBass && isAudibleInSection("bass", section, params)) {
         if (t >= (useStagedEntry ? chordBarSec * 0.25 : 0)) {
-          const freq =
-            stepInBar === 0 || stepInBar === 4
-              ? activeChord[0]
-              : stepInBar === 3
-                ? activeChord[section === "B" || section === "climax" ? 2 : 1]
-                : activeChord[0] * 2;
-          const dur =
-            section === "bridge" && barIndex % 4 < 2
-              ? eighthSec * 3.4
-              : stepInBar === 3 || stepInBar === 6
-                ? eighthSec * 0.9
-                : eighthSec * 1.85;
-          addMonoToStereo(
-            renderBassNote(freq, dur),
-            Math.floor(t * sampleRate),
-            effBass * 0.42,
-            0,
-            dryL,
-            dryR
-          );
+          if (customBass) {
+            const len = customBass.length;
+            if (!(len === 8 && !isEighthBeat)) {
+              const bassIdx = len === 8 ? stepInBar : step16;
+              const noteIdx = customBass[bassIdx];
+              if (typeof noteIdx === "number" && noteIdx >= 0) {
+                const stepDur = len === 8 ? eighthSec : sixteenthSec;
+                let holdSteps = 1;
+                for (let k = 1; k <= 3; k++) {
+                  if (customBass[(bassIdx + k) % len] < 0) holdSteps++;
+                  else break;
+                }
+                const note =
+                  prog.scalePool[Math.floor(noteIdx) % prog.scalePool.length];
+                addMonoToStereo(
+                  renderBassNote(
+                    note.freq,
+                    Math.max(stepDur * 0.9, stepDur * holdSteps * 0.92)
+                  ),
+                  Math.floor(t * sampleRate),
+                  effBass * 0.42,
+                  0,
+                  dryL,
+                  dryR
+                );
+              }
+            }
+          } else if (
+            isEighthBeat &&
+            (stepInBar === 0 || stepInBar === 3 || stepInBar === 4 || stepInBar === 6) &&
+            !(density === "minimal" && stepInBar !== 0 && stepInBar !== 4) &&
+            !(section === "bridge" && barIndex % 4 < 2 && stepInBar !== 0)
+          ) {
+            const freq =
+              stepInBar === 0 || stepInBar === 4
+                ? activeChord[0]
+                : stepInBar === 3
+                  ? activeChord[section === "B" || section === "climax" ? 2 : 1]
+                  : activeChord[0] * 2;
+            const dur =
+              section === "bridge" && barIndex % 4 < 2
+                ? eighthSec * 3.4
+                : stepInBar === 3 || stepInBar === 6
+                  ? eighthSec * 0.9
+                  : eighthSec * 1.85;
+            addMonoToStereo(
+              renderBassNote(freq, dur),
+              Math.floor(t * sampleRate),
+              effBass * 0.42,
+              0,
+              dryL,
+              dryR
+            );
+          }
         }
       }
 
       if (
+        isEighthBeat &&
         hasViolin &&
+        isAudibleInSection("violin", section, params) &&
         (stepInBar === 0 || (stepInBar === 4 && density !== "minimal"))
       ) {
         const suppressed =
           density !== "rich" &&
           hasFlute &&
+          isAudibleInSection("flute", section, params) &&
           (((section === "A" || section === "B") && barIndex % 2 === 1) ||
             (section === "bridge" && barIndex % 4 < 2));
         if (t >= (useStagedEntry ? chordBarSec * 0.25 : 0) && !suppressed) {
-          const phraseIdx = Math.floor(gridStep / 4);
+          const phraseIdx = Math.floor(gridStep8 / 4);
           const note =
             prog.scalePool[
               (phraseIdx * 2 + params.melodySeed) % prog.scalePool.length
@@ -1142,16 +1566,19 @@ export function renderPureJsPcmMix(
       }
 
       if (
+        isEighthBeat &&
         hasFlute &&
+        isAudibleInSection("flute", section, params) &&
         (stepInBar === 2 || (stepInBar === 6 && density !== "minimal"))
       ) {
         const suppressed =
           density !== "rich" &&
           hasViolin &&
+          isAudibleInSection("violin", section, params) &&
           (section === "A" || section === "B") &&
           barIndex % 2 === 0;
         if (!suppressed) {
-          const phraseIdx = Math.floor(gridStep / 4);
+          const phraseIdx = Math.floor(gridStep8 / 4);
           const offset = section === "climax" ? 2 : section === "B" ? 1 : 0;
           const note =
             prog.scalePool[
@@ -1178,11 +1605,84 @@ export function renderPureJsPcmMix(
         }
       }
 
-      if (hasDrums && !(density === "minimal" && stepInBar % 2 === 1)) {
+      if (
+        hasDrums &&
+        isAudibleInSection("drums", section, params) &&
+        (customDrums ||
+          (isEighthBeat && !(density === "minimal" && stepInBar % 2 === 1)))
+      ) {
         if (t >= (useStagedEntry ? chordBarSec * 0.5 : 0)) {
           const style: RhythmStyle = params.rhythmStyle;
           const barInSection = barIndex % 4;
-          if (
+          const secBoost =
+            section === "climax"
+              ? 1.08
+              : section === "bridge" && barInSection < 2
+                ? 0.78
+                : 1.0;
+
+          if (customDrums) {
+            const len = customDrums.kick.length === 8 ? 8 : 16;
+            if (!(len === 8 && !isEighthBeat)) {
+              const dIdx = len === 8 ? stepInBar : step16;
+              const isOddSub = len === 8 ? dIdx % 2 === 1 : step16 % 2 === 1;
+              const isDownbeat = len === 8 ? dIdx === 0 : step16 === 0;
+              const isHalfbar = len === 8 ? dIdx === 4 : step16 === 8;
+              const isEighthHit = len === 8 ? dIdx % 2 === 0 : step16 % 2 === 0;
+              const swingDelay =
+                isOddSub
+                  ? style === "lofi"
+                    ? 0.008
+                    : style === "orchestral"
+                      ? 0.002
+                      : 0.004
+                  : 0;
+              const drumTime = t + swingDelay;
+              const customVel =
+                (isDownbeat
+                  ? 1.0
+                  : isHalfbar
+                    ? 0.94
+                    : isEighthHit
+                      ? 0.88
+                      : 0.72) * secBoost;
+
+              if (customDrums.kick[dIdx]) {
+                const kickId: PureJsDrumHitId =
+                  style === "electronic"
+                    ? "elec-kick"
+                    : style === "lofi"
+                      ? "lofi-kick"
+                      : style === "orchestral"
+                        ? "orch-timp-a"
+                        : "rock-kick";
+                triggerDrum(kickId, drumTime, 0.76 * customVel);
+              }
+              if (customDrums.snare[dIdx]) {
+                const snareId: PureJsDrumHitId =
+                  style === "electronic"
+                    ? "elec-clap"
+                    : style === "lofi"
+                      ? "lofi-snare"
+                      : style === "orchestral"
+                        ? "orch-roll"
+                        : "rock-snare";
+                triggerDrum(snareId, drumTime, 1);
+              }
+              if (customDrums.hat[dIdx]) {
+                const hatId: PureJsDrumHitId =
+                  style === "electronic"
+                    ? "hat-elec-closed"
+                    : style === "lofi"
+                      ? "hat-lofi"
+                      : style === "orchestral"
+                        ? "orch-cym"
+                        : "hat-rock-down";
+                triggerDrum(hatId, drumTime, isEighthHit ? 1 : 0.74);
+              }
+            }
+          } else if (
+            isEighthBeat &&
             !(
               section === "bridge" &&
               barInSection < 2 &&
@@ -1200,12 +1700,6 @@ export function renderPureJsPcmMix(
                     : 0.005
                 : 0;
             const drumTime = t + swingDelay;
-            const secBoost =
-              section === "climax"
-                ? 1.08
-                : section === "bridge" && barInSection < 2
-                  ? 0.78
-                  : 1.0;
             const grooveVel =
               (stepInBar === 0
                 ? 1.0
@@ -1214,7 +1708,6 @@ export function renderPureJsPcmMix(
                   : stepInBar % 2 === 0
                     ? 0.88
                     : 0.76) * secBoost;
-
             if (style === "electronic") {
               if (stepInBar % 2 === 0) {
                 triggerDrum("elec-kick", drumTime, 0.78 * grooveVel);
@@ -1307,8 +1800,6 @@ export function renderPureJsPcmMix(
           }
         }
       }
-
-      gridStep++;
     }
   }
 
@@ -1326,6 +1817,12 @@ export function renderPureJsPcmMix(
     let sonarIdx = 0;
 
     for (let t = beatSec * 2; t < stopSonarAt; t += sonarStepSec) {
+      const barIdx = Math.floor(t / (beatSec * 4));
+      const sonarSection = getSection(barIdx, structure);
+      if (!isAudibleInSection("sonar", sonarSection, params)) {
+        sonarIdx++;
+        continue;
+      }
       const note = prog.scalePool[(sonarIdx * 3) % prog.scalePool.length];
       const pan = (sonarIdx % 2 === 0 ? -1 : 1) * 0.65;
       sonarIdx++;
@@ -1357,6 +1854,8 @@ export function renderPureJsPcmMix(
     let ringIdx = 0;
     const [pLL, pLR] = panGains(-0.58);
     const [pRL, pRR] = panGains(0.58);
+    const delayWetLevel = delayMix * 1.48;
+    const delayFeedback = Math.min(0.62, 0.18 + delayMix * 0.44);
 
     for (let i = 0; i < totalFrames; i++) {
       const inMono = (delaySendL[i] + delaySendR[i]) * 0.5 * 0.78;
@@ -1364,11 +1863,11 @@ export function renderPureJsPcmMix(
       const tapR = ringR[ringIdx];
       toneLp += toneAlpha * (tapL - toneLp);
       ringR[ringIdx] = toneLp;
-      ringL[ringIdx] = inMono + tapR * 0.34;
+      ringL[ringIdx] = inMono + tapR * delayFeedback;
       ringIdx = (ringIdx + 1) % dFrames;
 
-      const wetL = (toneLp * pLL + tapR * pRL) * 0.68;
-      const wetR = (toneLp * pLR + tapR * pRR) * 0.68;
+      const wetL = (toneLp * pLL + tapR * pRL) * delayWetLevel;
+      const wetR = (toneLp * pLR + tapR * pRR) * delayWetLevel;
       dryL[i] += wetL;
       dryR[i] += wetR;
       if (reverbSendL && reverbSendR) {
@@ -1467,6 +1966,23 @@ export function renderPureJsPcmMix(
     for (let i = 0; i < totalFrames; i++) {
       masterL[i] = dryL[i] * dryMult;
       masterR[i] = dryR[i] * dryMult;
+    }
+  }
+
+  // 6.5) Warm Analog / Industrial Drive Saturation
+  if (driveAmt > 0.005) {
+    const k = 1 + driveAmt * 4.5;
+    const invNorm = 1 / Math.tanh(k);
+    const outScale = invNorm / (1 + driveAmt * 0.22);
+    for (let i = 0; i < totalFrames; i++) {
+      const xL = masterL[i] * k;
+      const xR = masterR[i] * k;
+      const tL =
+        xL >= 3 ? 1 : xL <= -3 ? -1 : (xL * (27 + xL * xL)) / (27 + 9 * xL * xL);
+      const tR =
+        xR >= 3 ? 1 : xR <= -3 ? -1 : (xR * (27 + xR * xR)) / (27 + 9 * xR * xR);
+      masterL[i] = tL * outScale;
+      masterR[i] = tR * outScale;
     }
   }
 
@@ -1578,24 +2094,26 @@ export function renderPureJsPcmMix(
     foldedR.set(masterR.subarray(0, loopFrames));
 
     const tailFrames = Math.min(totalFrames - loopFrames, loopFrames);
-    const crossfadeFrames = Math.min(Math.floor(sampleRate * 0.03), loopFrames);
+    const tailFadeStart = Math.min(tailFrames, bedOverlapSamples);
+    const tailFadeSpan = Math.max(1, tailFrames - tailFadeStart);
 
     for (let i = 0; i < tailFrames; i++) {
-      const tailWeight = 1 - i / tailFrames;
-      const wL = foldedL[i] + masterL[loopFrames + i] * tailWeight;
-      const wR = foldedR[i] + masterR[loopFrames + i] * tailWeight;
-      foldedL[i] = wL > 0.98 ? 0.98 : wL < -0.98 ? -0.98 : wL;
-      foldedR[i] = wR > 0.98 ? 0.98 : wR < -0.98 ? -0.98 : wR;
+      const tailWeight =
+        i < tailFadeStart ? 1 : 1 - (i - tailFadeStart) / tailFadeSpan;
+      foldedL[i] += masterL[loopFrames + i] * tailWeight;
+      foldedR[i] += masterR[loopFrames + i] * tailWeight;
     }
 
-    for (let i = 0; i < crossfadeFrames; i++) {
-      const t = i / crossfadeFrames;
-      const endL = foldedL[loopFrames - crossfadeFrames + i];
-      const endR = foldedR[loopFrames - crossfadeFrames + i];
-      foldedL[i] =
-        foldedL[i] * t + endL * (1 - t) * 0.15 + foldedL[i] * (1 - t) * 0.85;
-      foldedR[i] =
-        foldedR[i] * t + endR * (1 - t) * 0.15 + foldedR[i] * (1 - t) * 0.85;
+    // Smooth any tiny residual sample offset right at the wrap seam (zero-click guarantee)
+    const microFrames = Math.min(Math.floor(sampleRate * 0.005), loopFrames);
+    if (microFrames > 1) {
+      const deltaL = foldedL[loopFrames - 1] - foldedL[0];
+      const deltaR = foldedR[loopFrames - 1] - foldedR[0];
+      for (let i = 0; i < microFrames; i++) {
+        const w = 1 - i / microFrames;
+        foldedL[i] += deltaL * w;
+        foldedR[i] += deltaR * w;
+      }
     }
 
     outL = foldedL;

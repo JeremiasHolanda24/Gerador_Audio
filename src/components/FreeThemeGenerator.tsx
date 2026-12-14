@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import {
-  Disc3,
+  Dices,
   Loader2,
   Music2,
   Pause,
@@ -9,6 +9,7 @@ import {
   Sparkles,
   Wand2,
 } from "lucide-react";
+import { warmUpAudioWorker } from "../audio/audioExporter";
 import {
   interpretMusicPrompt,
   interpretMusicPromptWithAI,
@@ -21,7 +22,6 @@ import {
 import {
   ARRANGEMENT_STRUCTURES,
   RHYTHM_STYLES,
-  STUDIO_ALBUM_COVER,
   THEME_PRESETS,
 } from "../data/presets";
 import {
@@ -30,6 +30,7 @@ import {
   GeneratedTrack,
   SynthParams,
 } from "../types/solaris";
+import { TrackCoverArt } from "./TrackCoverArt";
 
 export interface RemixDraftSeed {
   title: string;
@@ -37,6 +38,7 @@ export interface RemixDraftSeed {
   exportMode: ExportMode;
   exportFormat: AudioExportFormat;
   sourceTitle: string;
+  coverSeed?: number;
   nonce: number;
 }
 
@@ -45,13 +47,15 @@ const PRESET_MOOD_HINTS: Record<string, string> = {
   "horizonte-sonhador": "Clima sonhador e profundo · Violino e flauta",
   "energia-cinematica": "Clima épico e vibrante · Guitarra, baixo e bateria",
   "acustico-relaxante": "Clima calmo e relaxante · Piano, violão e Lo-Fi",
+  "automacao-industrial": "Estilo Factorio · Espacial mecânico e hipnótico",
+  "fabrica-noturna": "Estilo Factorio · Industrial sombrio e metálico",
 };
 
 const QUICK_PROMPT_EXAMPLES = [
-  "Música animada e metálica com sons frenéticos",
+  "Estilo Factorio industrial espacial com arpejo mecânico",
   "Eletrônica synthwave animada com baixo e flauta",
   "Calma e emocionante com piano, violino e flauta",
-  "Lo-fi relaxante com violão suave sem bateria",
+  "Música animada e metálica com sons frenéticos",
 ];
 
 interface FreeThemeGeneratorProps {
@@ -97,13 +101,21 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
   const [description, setDescription] = useState<string>(
     THEME_PRESETS[0].description
   );
-  const [durationSeconds, setDurationSeconds] = useState<15 | 30 | 60>(30);
+  const [durationSeconds, setDurationSeconds] = useState<
+    15 | 30 | 60 | 120 | 180
+  >(30);
   const [exportMode, setExportMode] = useState<ExportMode>("seamless-loop");
   const [exportFormat, setExportFormat] = useState<AudioExportFormat>("mp3");
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [renderStatus, setRenderStatus] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [coverImgFailed, setCoverImgFailed] = useState<boolean>(false);
+  const [coverSeed, setCoverSeed] = useState<number>(() =>
+    Math.floor(10000 + Math.random() * 9000000)
+  );
+
+  useEffect(() => {
+    warmUpAudioWorker();
+  }, []);
 
   useEffect(() => {
     if (!remixDraft) return;
@@ -112,6 +124,9 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
     setDescription(remixDraft.description);
     setExportMode(remixDraft.exportMode);
     setExportFormat(remixDraft.exportFormat);
+    if (typeof remixDraft.coverSeed === "number" && Number.isFinite(remixDraft.coverSeed)) {
+      setCoverSeed((remixDraft.coverSeed + 17) % 2147483647);
+    }
     setCreativePrompt("");
     setLastAppliedPrompt("");
     setPromptFeedback(null);
@@ -163,6 +178,7 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
     setExportMode(result.recommendedMode);
     setPromptFeedback(result.appliedSummary);
     setPromptSource(result.source);
+    setCoverSeed(Math.floor(10000 + Math.random() * 9000000));
     setAiError(null);
     setErrorMessage(null);
   };
@@ -225,6 +241,7 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
 
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
 
+    const timeoutMs = Math.max(45000, durationSeconds * 950);
     let hardTimeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
       const rendered = await Promise.race([
@@ -240,10 +257,10 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
             () =>
               reject(
                 new Error(
-                  "A renderização demorou além do esperado neste navegador. Tente duração de ~15s ou ~30s ou formato WAV."
+                  "A renderização demorou além do esperado neste navegador. Tente uma duração menor (~15s ou ~30s) ou formato WAV."
                 )
               ),
-            20000
+            timeoutMs
           );
         }),
       ]);
@@ -261,6 +278,7 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
         bpm: paramsToRender.tempoBpm,
         exportMode: modeToUse,
         timbre: paramsToRender.synthTimbre,
+        coverSeed,
         byteLength: rendered.byteLength,
         format: rendered.format,
         fileExtension: rendered.fileExtension,
@@ -319,7 +337,14 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
     setLastAppliedPrompt("");
     setTrackTitle(found.name);
     setDescription(found.description);
+    setCoverSeed(Math.floor(10000 + Math.random() * 9000000));
     onApplyPresetToSynth({
+      arrangementStructure: "crescendo",
+      sectionTimeline: undefined,
+      useCustomDrumPattern: false,
+      customDrumPattern: undefined,
+      useCustomMelodySteps: false,
+      customMelodySteps: undefined,
       ...found.synthConfig,
       soloedInstruments: [],
       mutedInstruments: [],
@@ -414,22 +439,25 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
           <div
             role="group"
             aria-label="Selecionar duração aproximada"
-            className="inline-flex items-center p-1 rounded-lg bg-[#07090E] border border-white/10"
+            className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#07090E] border border-white/10"
           >
-            {([15, 30, 60] as const).map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => setDurationSeconds(sec)}
-                className={`px-3 py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  durationSeconds === sec
-                    ? "bg-white/15 text-slate-50 font-semibold"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                ~{sec}s
-              </button>
-            ))}
+            {([15, 30, 60, 120, 180] as const).map((sec) => {
+              const label = sec >= 60 ? `~${sec / 60}m` : `~${sec}s`;
+              return (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => setDurationSeconds(sec)}
+                  className={`px-3 py-2 rounded-md text-xs font-medium tabular-nums transition-colors whitespace-nowrap shrink-0 ${
+                    durationSeconds === sec
+                      ? "bg-white/15 text-slate-50 font-semibold"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -601,7 +629,7 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
             Descreva ou escolha um clima
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Digite sua ideia na caixa acima ou clique em um dos 4 estilos
+            Digite sua ideia na caixa acima ou clique em um dos 6 estilos
             prontos abaixo.
           </p>
         </div>
@@ -659,7 +687,7 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {THEME_PRESETS.map((preset) => {
             const active = selectedPresetId === preset.id;
             return (
@@ -938,27 +966,34 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
 
         <div className="lg:col-span-4 rounded-lg border border-white/10 bg-[#07090E] p-4 space-y-3">
           <div className="aspect-square w-full overflow-hidden rounded-md bg-[#131A29] border border-white/10 relative">
-            {!coverImgFailed ? (
-              <img
-                src={STUDIO_ALBUM_COVER}
-                alt="Capa de álbum do estúdio musical"
-                referrerPolicy="no-referrer"
-                decoding="async"
-                onError={() => setCoverImgFailed(true)}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="h-full w-full flex flex-col items-center justify-center gap-2 text-slate-400">
-                <Disc3 className="w-10 h-10 text-amber-400" />
-                <span className="text-xs font-display tracking-widest">
-                  ESTÚDIO MUSICAL
-                </span>
-              </div>
-            )}
+            <TrackCoverArt
+              title={trackTitle || "Minha Música"}
+              timbre={synthParams.synthTimbre}
+              bpm={synthParams.tempoBpm}
+              coverSeed={coverSeed}
+              progressionIndex={synthParams.progressionIndex}
+              size="lg"
+              className="h-full w-full"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono tabular-nums text-slate-400">
+              Capa Única #{coverSeed % 10000}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setCoverSeed(Math.floor(10000 + Math.random() * 9000000))
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/15 bg-[#0E131E] text-[11px] font-medium text-slate-200 hover:border-amber-400/50 hover:text-amber-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Dices className="w-3.5 h-3.5 text-amber-400" />
+              <span>Nova Arte de Capa</span>
+            </button>
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
             Suas músicas criadas ficam salvas em cache local para tocar
-            instantaneamente mesmo após atualizar a página.
+            instantaneamente e podem ser sincronizadas na sua conta Google.
           </p>
         </div>
       </form>

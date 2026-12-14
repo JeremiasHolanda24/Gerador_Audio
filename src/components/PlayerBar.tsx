@@ -1,7 +1,8 @@
 import { memo } from "react";
-import { Pause, Play, Repeat, Volume2 } from "lucide-react";
+import { AudioLines, Pause, Play, Repeat, Volume2 } from "lucide-react";
 import { ActiveThemeSource, GeneratedTrack } from "../types/solaris";
 import { AudioSpectrumCanvas } from "./AudioSpectrumCanvas";
+import { WaveformScrubber } from "./WaveformScrubber";
 
 interface PlayerBarProps {
   isPlaying: boolean;
@@ -14,6 +15,9 @@ interface PlayerBarProps {
   onChangeVolume: (vol: number) => void;
   isLooping: boolean;
   onToggleLoop: () => void;
+  crossfadeEnabled: boolean;
+  onToggleCrossfade: () => void;
+  waveformPeaks?: number[];
   trackCurrentTime: number;
   trackDuration: number;
   onSeekTrack: (seconds: number) => void;
@@ -37,6 +41,9 @@ export const PlayerBar = memo(function PlayerBar({
   onChangeVolume,
   isLooping,
   onToggleLoop,
+  crossfadeEnabled,
+  onToggleCrossfade,
+  waveformPeaks,
   trackCurrentTime,
   trackDuration,
   onSeekTrack,
@@ -68,7 +75,7 @@ export const PlayerBar = memo(function PlayerBar({
           )}
         </button>
 
-        <div className="min-w-0 flex-1 sm:max-w-[260px]">
+        <div className="min-w-0 flex-1 sm:max-w-[230px]">
           <div className="text-xs sm:text-sm font-semibold text-slate-100 truncate">
             {activeTitle}
           </div>
@@ -82,15 +89,12 @@ export const PlayerBar = memo(function PlayerBar({
             <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
               {formatClockTime(trackCurrentTime)}
             </span>
-            <input
-              type="range"
-              min={0}
-              max={trackDuration}
-              step={0.1}
-              value={Math.min(trackCurrentTime, trackDuration)}
-              onChange={(e) => onSeekTrack(Number(e.target.value))}
-              aria-label="Posição da reprodução"
-              className="w-full solaris-slider"
+            <WaveformScrubber
+              peaks={waveformPeaks}
+              currentTime={trackCurrentTime}
+              duration={trackDuration}
+              onSeek={onSeekTrack}
+              height={34}
             />
             <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
               {formatClockTime(trackDuration)}
@@ -106,14 +110,33 @@ export const PlayerBar = memo(function PlayerBar({
           </div>
         )}
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleCrossfade}
+            aria-pressed={crossfadeEnabled}
+            title={
+              crossfadeEnabled
+                ? "Transição suave (Crossfade) ligada ao trocar de música"
+                : "Transição suave (Crossfade) desligada"
+            }
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              crossfadeEnabled
+                ? "border-amber-400/55 bg-amber-500/15 text-amber-200"
+                : "border-white/10 text-slate-400 hover:text-white"
+            }`}
+          >
+            <AudioLines className="w-3.5 h-3.5" />
+            <span>Crossfade</span>
+          </button>
+
           {isTrackMode && (
             <button
               type="button"
               onClick={onToggleLoop}
               aria-pressed={isLooping}
               title={isLooping ? "Repetição ligada" : "Repetição desligada"}
-              className={`p-2 rounded-lg border transition-colors ${
+              className={`p-2 rounded-lg border transition-colors shrink-0 ${
                 isLooping
                   ? "border-sky-400/60 bg-sky-500/15 text-sky-300"
                   : "border-white/10 text-slate-400 hover:text-white"
@@ -123,7 +146,7 @@ export const PlayerBar = memo(function PlayerBar({
             </button>
           )}
 
-          <div className="hidden sm:flex items-center gap-2 w-28">
+          <div className="hidden sm:flex items-center gap-2 w-24">
             <Volume2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <input
               type="range"

@@ -1,0 +1,226 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado da conta autenticada no estúdio musical.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identificador único do usuário autenticado."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Nome exibido da conta."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "E-mail associado à conta."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data da última atualização no servidor."
+        }
+      },
+      "required": ["uid", "displayName", "email", "updatedAt"]
+    },
+    "CloudTrack": {
+      "title": "CloudTrack",
+      "description": "Receita completa de música salva na nuvem para reprodução em qualquer dispositivo.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identificador único da faixa."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do usuário dono da faixa."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Título da música."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Descrição ou prompt usado na criação."
+        },
+        "engineLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Resumo do formato de exportação."
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Duração alvo em segundos (4 a 180)."
+        },
+        "bpm": {
+          "type": "number",
+          "description": "Andamento em batidas por minuto."
+        },
+        "exportMode": {
+          "type": "string",
+          "enum": ["seamless-loop", "cinematic"],
+          "description": "Modo de estrutura de exportação."
+        },
+        "timbre": {
+          "type": "string",
+          "enum": ["analog-strings", "fm-bells", "space-organ", "orbital-bass"],
+          "description": "Timbre principal do sintetizador."
+        },
+        "format": {
+          "type": "string",
+          "enum": ["mp3", "flac", "opus-webm", "wav"],
+          "description": "Formato preferido do arquivo."
+        },
+        "fileExtension": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16,
+          "description": "Extensão do arquivo de áudio."
+        },
+        "byteLength": {
+          "type": "number",
+          "description": "Tamanho aproximado do arquivo exportado."
+        },
+        "savingsPercent": {
+          "type": "number",
+          "description": "Economia percentual frente ao WAV."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Horário ou etiqueta legível de criação."
+        },
+        "coverSeed": {
+          "type": "integer",
+          "description": "Semente numérica da arte de capa exclusiva."
+        },
+        "synthParams": {
+          "type": "object",
+          "description": "Mapa nativo com parâmetros, efeitos criativos (delay/drive/LFO), seções e grades de 16 passos (bateria, melodia, baixo)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação gerado pelo servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de atualização gerado pelo servidor."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "description",
+        "engineLabel",
+        "durationSeconds",
+        "bpm",
+        "exportMode",
+        "timbre",
+        "format",
+        "fileExtension",
+        "byteLength",
+        "savingsPercent",
+        "createdAtLabel",
+        "coverSeed",
+        "synthParams",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudPreset": {
+      "title": "CloudPreset",
+      "description": "Preset personalizado de instrumento e sequência salvo na conta do usuário.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identificador único do preset."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do usuário dono do preset."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Nome do preset salvo."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Horário de salvamento."
+        },
+        "synthParams": {
+          "type": "object",
+          "description": "Mapa nativo com os parâmetros do sintetizador."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criação gerado pelo servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de atualização gerado pelo servidor."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "createdAtLabel",
+        "synthParams",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Documento privado de perfil e sessão do usuário autenticado."
+    },
+    "/users/{userId}/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/CloudTrack" },
+      "description": "Músicas criadas e sincronizadas pelo usuário para acesso em qualquer dispositivo."
+    },
+    "/users/{userId}/presets/{presetId}": {
+      "schema": { "$ref": "#/entities/CloudPreset" },
+      "description": "Presets personalizados salvos pelo usuário."
+    }
+  }
+}

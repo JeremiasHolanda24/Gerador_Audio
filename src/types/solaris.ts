@@ -32,6 +32,19 @@ export type PreviewInstrumentId =
   | "sonar"
   | "arp";
 
+export type ArrangementSectionId = "A" | "B" | "climax" | "bridge";
+
+export type SectionTimelineMap = Record<
+  ArrangementSectionId,
+  PreviewInstrumentId[]
+>;
+
+export interface CustomDrumPattern {
+  kick: boolean[];
+  snare: boolean[];
+  hat: boolean[];
+}
+
 export interface SynthParams {
   filterCutoff: number;
   reverbMix: number;
@@ -59,6 +72,18 @@ export interface SynthParams {
   melodySeed: number;
   mutedInstruments?: PreviewInstrumentId[];
   soloedInstruments?: PreviewInstrumentId[];
+  sectionTimeline?: SectionTimelineMap;
+  useCustomDrumPattern?: boolean;
+  customDrumPattern?: CustomDrumPattern;
+  useCustomMelodySteps?: boolean;
+  customMelodySteps?: number[];
+  useCustomBassSteps?: boolean;
+  customBassSteps?: number[];
+  swingAmount?: number;
+  delayMix?: number;
+  driveAmount?: number;
+  lfoDepth?: number;
+  lfoRateHz?: number;
 }
 
 export interface CustomSynthPreset {
@@ -66,6 +91,7 @@ export interface CustomSynthPreset {
   name: string;
   createdAt: string;
   params: SynthParams;
+  syncedInCloud?: boolean;
 }
 
 export interface ThemePreset {
@@ -96,6 +122,9 @@ export interface GeneratedTrack {
   savingsPercent?: number;
   synthParams?: SynthParams;
   cachedInDb?: boolean;
+  coverSeed?: number;
+  syncedInCloud?: boolean;
+  ownerId?: string;
   createdAt: string;
 }
 

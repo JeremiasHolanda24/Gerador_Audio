@@ -1,8 +1,12 @@
 import {
+  ArrangementSectionId,
   ArrangementStructure,
   ArpPatternMode,
+  CustomDrumPattern,
   MelodyDensity,
+  PreviewInstrumentId,
   RhythmStyle,
+  SectionTimelineMap,
   StudioFinish,
   SynthParams,
   SynthTimbreId,
@@ -37,6 +41,11 @@ export const DEFAULT_SYNTH_PARAMS: SynthParams = {
   synthTimbre: "analog-strings",
   arpPatternMode: "pendulum",
   melodySeed: 1,
+  swingAmount: 0.08,
+  delayMix: 0.46,
+  driveAmount: 0,
+  lfoDepth: 0.28,
+  lfoRateHz: 0.15,
   mutedInstruments: [],
   soloedInstruments: [],
 };
@@ -303,6 +312,150 @@ export const THEME_PRESETS: ThemePreset[] = [
       arpPatternMode: "cosmic-scatter",
     },
   },
+  {
+    id: "automacao-industrial",
+    name: "Automação Industrial",
+    subtitle: "Estilo Factorio · 78 BPM",
+    bpm: 78,
+    atmosphere: "Espacial mecânico e hipnótico",
+    synthCharacter:
+      "Grave profundo, arpejo mecânico, guitarra limpa, ecos e batida pulsante",
+    description:
+      "Inspirado em trilhas espaciais e industriais como Factorio (Solaris/Automation), em Ré Dórico com subgrave denso, arpejo pendular constante e percussão mecânica.",
+    synthConfig: {
+      progressionIndex: 3,
+      tempoBpm: 78,
+      filterCutoff: 1120,
+      reverbMix: 0.74,
+      synthPadMix: 0.72,
+      subDroneGain: 0.78,
+      cosmicWindGain: 0.56,
+      sonarPulseGain: 0.68,
+      arpeggioGain: 0.66,
+      guitarGain: 0.52,
+      acousticGuitarGain: 0.14,
+      pianoGain: 0.42,
+      violinGain: 0.26,
+      bassGain: 0.68,
+      fluteGain: 0.1,
+      drumsGain: 0.48,
+      rhythmStyle: "electronic",
+      studioFinish: "deep-space",
+      arrangementStructure: "crescendo",
+      melodyDensity: "balanced",
+      synthTimbre: "orbital-bass",
+      arpPatternMode: "pendulum",
+      swingAmount: 0.04,
+      delayMix: 0.58,
+      driveAmount: 0.22,
+      lfoDepth: 0.42,
+      lfoRateHz: 0.18,
+      useCustomDrumPattern: true,
+      customDrumPattern: {
+        kick: [
+          true, false, false, false, false, false, false, false,
+          true, false, false, false, true, false, false, false,
+        ],
+        snare: [
+          false, false, false, false, true, false, false, false,
+          false, false, false, false, true, false, false, false,
+        ],
+        hat: [
+          true, false, false, false, true, false, true, false,
+          true, false, false, false, true, false, false, true,
+        ],
+      },
+      sectionTimeline: {
+        A: ["pad", "sub", "wind", "sonar", "arp"],
+        B: ["pad", "sub", "wind", "sonar", "arp", "bass", "guitar", "drums"],
+        climax: [
+          "pad",
+          "sub",
+          "wind",
+          "sonar",
+          "arp",
+          "bass",
+          "guitar",
+          "piano",
+          "violin",
+          "drums",
+        ],
+        bridge: ["pad", "sub", "wind", "sonar", "piano", "guitar"],
+      },
+    },
+  },
+  {
+    id: "fabrica-noturna",
+    name: "Fábrica Noturna (Tensa)",
+    subtitle: "Industrial sombrio · 88 BPM",
+    bpm: 88,
+    atmosphere: "Sombrio metálico com tensão contínua",
+    synthCharacter:
+      "Sinos FM metálicos, subgrave pesado, guitarra limpa e groove eletrônico",
+    description:
+      "Variação industrial sombria em Si Menor com harmônicos metálicos FM, baixo elétrico firme, vento atmosférico e pulsos mecânicos progressivos.",
+    synthConfig: {
+      progressionIndex: 6,
+      tempoBpm: 88,
+      filterCutoff: 1560,
+      reverbMix: 0.68,
+      synthPadMix: 0.68,
+      subDroneGain: 0.76,
+      cosmicWindGain: 0.62,
+      sonarPulseGain: 0.72,
+      arpeggioGain: 0.74,
+      guitarGain: 0.62,
+      acousticGuitarGain: 0.08,
+      pianoGain: 0.36,
+      violinGain: 0.32,
+      bassGain: 0.74,
+      fluteGain: 0.08,
+      drumsGain: 0.58,
+      rhythmStyle: "electronic",
+      studioFinish: "deep-space",
+      arrangementStructure: "steady",
+      melodyDensity: "balanced",
+      synthTimbre: "fm-bells",
+      arpPatternMode: "cosmic-scatter",
+      swingAmount: 0.06,
+      delayMix: 0.54,
+      driveAmount: 0.34,
+      lfoDepth: 0.48,
+      lfoRateHz: 0.28,
+      useCustomDrumPattern: true,
+      customDrumPattern: {
+        kick: [
+          true, false, false, false, true, false, false, false,
+          false, false, true, false, false, false, true, false,
+        ],
+        snare: [
+          false, false, false, false, true, false, false, true,
+          false, false, false, false, true, false, false, false,
+        ],
+        hat: [
+          true, false, true, false, false, true, true, false,
+          true, false, true, false, false, true, true, false,
+        ],
+      },
+      sectionTimeline: {
+        A: ["pad", "sub", "wind", "sonar", "arp", "bass"],
+        B: ["pad", "sub", "wind", "sonar", "arp", "bass", "guitar", "drums"],
+        climax: [
+          "pad",
+          "sub",
+          "wind",
+          "sonar",
+          "arp",
+          "bass",
+          "guitar",
+          "piano",
+          "violin",
+          "drums",
+        ],
+        bridge: ["pad", "sub", "wind", "sonar", "bass"],
+      },
+    },
+  },
 ];
 
 export interface ChordProgression {
@@ -480,19 +633,24 @@ export function buildMelodySequence(
   mode: ArpPatternMode,
   seed: number
 ): Array<{ freq: number; label: string }> {
-  const prog =
-    CHORD_PROGRESSIONS[progressionIndex % CHORD_PROGRESSIONS.length];
+  const safeProgIdx = Number.isFinite(progressionIndex)
+    ? ((Math.floor(progressionIndex) % CHORD_PROGRESSIONS.length) +
+        CHORD_PROGRESSIONS.length) %
+      CHORD_PROGRESSIONS.length
+    : 0;
+  const safeSeed = Number.isFinite(seed) ? Math.abs(Math.floor(seed)) : 1;
+  const prog = CHORD_PROGRESSIONS[safeProgIdx];
   const pool = prog.scalePool;
 
   // Deterministic PRNG based on seed so live synth and offline export match identically
-  let state = (seed * 1664525 + 1013904223) >>> 0;
+  let state = (safeSeed * 1664525 + 1013904223) >>> 0;
   const nextRand = () => {
     state = (state * 1664525 + 1013904223) >>> 0;
     return state / 4294967296;
   };
 
   if (mode === "ascending") {
-    const startOffset = seed % 3;
+    const startOffset = safeSeed % 3;
     return Array.from(
       { length: 8 },
       (_, idx) => pool[(idx + startOffset) % pool.length]
@@ -500,7 +658,7 @@ export function buildMelodySequence(
   }
 
   if (mode === "pendulum") {
-    const offset = seed % 2;
+    const offset = safeSeed % 2;
     const indices = [0, 2, 4, 6, 7, 5, 3, 1].map(
       (n) => (n + offset) % pool.length
     );
@@ -516,4 +674,221 @@ export function buildMelodySequence(
     cursor = Math.max(0, Math.min(pool.length - 1, cursor + step + (i % 2)));
   }
   return motif;
+}
+
+export const SECTION_TIMELINE_META: Array<{
+  id: ArrangementSectionId;
+  label: string;
+  hint: string;
+}> = [
+  { id: "A", label: "1. Introdução", hint: "Abertura suave" },
+  { id: "B", label: "2. Verso / Corpo", hint: "Entrada da base" },
+  { id: "climax", label: "3. Refrão", hint: "Energia máxima" },
+  { id: "bridge", label: "4. Respiro / Final", hint: "Pausa ou desfecho" },
+];
+
+export const TIMELINE_INSTRUMENT_IDS: PreviewInstrumentId[] = [
+  "piano",
+  "violin",
+  "acousticGuitar",
+  "flute",
+  "guitar",
+  "bass",
+  "drums",
+  "pad",
+  "arp",
+];
+
+export function buildDefaultSectionTimeline(
+  preset: "progressive" | "full" | "acoustic-intro" = "progressive"
+): SectionTimelineMap {
+  if (preset === "full") {
+    const all: PreviewInstrumentId[] = [
+      "piano",
+      "violin",
+      "acousticGuitar",
+      "flute",
+      "guitar",
+      "bass",
+      "drums",
+      "pad",
+      "sub",
+      "wind",
+      "sonar",
+      "arp",
+    ];
+    return {
+      A: [...all],
+      B: [...all],
+      climax: [...all],
+      bridge: [...all],
+    };
+  }
+  if (preset === "acoustic-intro") {
+    return {
+      A: ["piano", "acousticGuitar", "pad", "wind"],
+      B: ["piano", "acousticGuitar", "violin", "bass", "drums", "pad", "arp"],
+      climax: [
+        "piano",
+        "violin",
+        "acousticGuitar",
+        "flute",
+        "guitar",
+        "bass",
+        "drums",
+        "pad",
+        "sub",
+        "sonar",
+        "arp",
+      ],
+      bridge: ["piano", "flute", "acousticGuitar", "pad", "sonar"],
+    };
+  }
+  return {
+    A: ["piano", "acousticGuitar", "pad", "sub", "wind", "arp"],
+    B: [
+      "piano",
+      "violin",
+      "acousticGuitar",
+      "bass",
+      "drums",
+      "pad",
+      "sub",
+      "arp",
+    ],
+    climax: [
+      "piano",
+      "violin",
+      "acousticGuitar",
+      "flute",
+      "guitar",
+      "bass",
+      "drums",
+      "pad",
+      "sub",
+      "wind",
+      "sonar",
+      "arp",
+    ],
+    bridge: ["piano", "violin", "flute", "acousticGuitar", "pad", "sonar"],
+  };
+}
+
+export function buildDefaultDrumPattern(
+  style: RhythmStyle = "rock"
+): CustomDrumPattern {
+  if (style === "electronic") {
+    return {
+      kick: [
+        true, false, false, false, true, false, false, false,
+        true, false, false, false, true, false, false, false,
+      ],
+      snare: [
+        false, false, false, false, true, false, false, false,
+        false, false, false, false, true, false, false, false,
+      ],
+      hat: [
+        true, false, true, false, true, false, true, false,
+        true, false, true, false, true, false, true, true,
+      ],
+    };
+  }
+  if (style === "lofi") {
+    return {
+      kick: [
+        true, false, false, false, false, false, true, false,
+        false, false, true, false, false, false, false, false,
+      ],
+      snare: [
+        false, false, false, false, true, false, false, false,
+        false, false, false, false, true, false, false, true,
+      ],
+      hat: [
+        true, false, false, false, true, false, false, false,
+        true, false, false, false, true, false, true, false,
+      ],
+    };
+  }
+  if (style === "orchestral") {
+    return {
+      kick: [
+        true, false, false, false, false, false, false, false,
+        true, false, false, false, true, false, false, false,
+      ],
+      snare: [
+        false, false, false, false, true, false, false, false,
+        false, false, false, false, true, false, true, false,
+      ],
+      hat: [
+        true, false, false, false, false, false, false, false,
+        false, false, false, false, false, false, false, false,
+      ],
+    };
+  }
+  return {
+    kick: [
+      true, false, false, false, false, false, true, false,
+      true, false, false, false, false, false, true, false,
+    ],
+    snare: [
+      false, false, false, false, true, false, false, false,
+      false, false, false, false, true, false, false, false,
+    ],
+    hat: [
+      true, false, true, false, true, false, true, false,
+      true, false, true, false, true, false, true, false,
+    ],
+  };
+}
+
+export function buildDefaultMelodyStepIndices(
+  progressionIndex: number,
+  mode: ArpPatternMode,
+  seed: number
+): number[] {
+  const safeProgIdx = Number.isFinite(progressionIndex)
+    ? ((Math.floor(progressionIndex) % CHORD_PROGRESSIONS.length) +
+        CHORD_PROGRESSIONS.length) %
+      CHORD_PROGRESSIONS.length
+    : 0;
+  const pool = CHORD_PROGRESSIONS[safeProgIdx].scalePool;
+  const seq = buildMelodySequence(safeProgIdx, mode, seed);
+  const indices8 = seq.map((item) => {
+    const found = pool.findIndex((n) => n.label === item.label);
+    return found >= 0 ? found : 0;
+  });
+  const out = new Array<number>(16).fill(-1);
+  for (let i = 0; i < 8; i++) {
+    out[i * 2] = indices8[i] ?? 0;
+  }
+  return out;
+}
+
+export function buildDefaultBassStepIndices(
+  style: RhythmStyle = "rock",
+  seed = 1
+): number[] {
+  const variant = Math.abs(Math.floor(seed)) % 2;
+  if (style === "electronic") {
+    return [
+      0, -1, 0, -1, 4, -1, 0, -1,
+      0, -1, 2, -1, 4, -1, variant === 0 ? 5 : 6, -1,
+    ];
+  }
+  if (style === "lofi") {
+    return [
+      0, -1, -1, -1, -1, -1, 2, -1,
+      0, -1, -1, -1, 4, -1, -1, -1,
+    ];
+  }
+  if (style === "orchestral") {
+    return [
+      0, -1, -1, -1, -1, -1, -1, -1,
+      0, -1, -1, -1, 4, -1, -1, -1,
+    ];
+  }
+  return [
+    0, -1, -1, -1, -1, -1, 2, -1,
+    0, -1, -1, -1, 4, -1, variant === 0 ? 0 : 2, -1,
+  ];
 }

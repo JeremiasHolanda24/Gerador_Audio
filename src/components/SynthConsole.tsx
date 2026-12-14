@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookmarkPlus,
   Dices,
+  FileMusic,
   Pause,
   Play,
   RotateCcw,
@@ -11,24 +12,49 @@ import {
   Trash2,
   Volume2,
 } from "lucide-react";
+import { downloadMidiTrackFile } from "../audio/midiExporter";
 import {
   ARP_PATTERN_MODES,
+  buildDefaultBassStepIndices,
+  buildDefaultDrumPattern,
+  buildDefaultMelodyStepIndices,
+  buildDefaultSectionTimeline,
   buildMelodySequence,
   CHORD_PROGRESSIONS,
   DEFAULT_SYNTH_PARAMS,
   MELODY_DENSITIES,
   RHYTHM_STYLES,
+  SECTION_TIMELINE_META,
   STUDIO_FINISHES,
   SYNTH_TIMBRES,
   THEME_PRESETS,
+  TIMELINE_INSTRUMENT_IDS,
 } from "../data/presets";
 import {
+  ArrangementSectionId,
+  CustomDrumPattern,
   CustomSynthPreset,
   PreviewInstrumentId,
+  SectionTimelineMap,
   SynthParams,
 } from "../types/solaris";
 
 const STORAGE_KEY = "solaris_custom_presets_v1";
+
+const TIMELINE_LABELS: Record<PreviewInstrumentId, string> = {
+  piano: "Piano",
+  violin: "Violino",
+  acousticGuitar: "Violão",
+  flute: "Flauta",
+  guitar: "Guitarra",
+  bass: "Baixo",
+  drums: "Bateria",
+  pad: "Base Synth",
+  arp: "Arpejo",
+  sub: "Subgrave",
+  wind: "Brisa",
+  sonar: "Ecos",
+};
 
 interface SynthConsoleProps {
   params: SynthParams;
@@ -38,6 +64,10 @@ interface SynthConsoleProps {
   isSynthActiveAndPlaying: boolean;
   onToggleSynthPlay: () => void;
   onResetParams: () => void;
+  customPresets?: CustomSynthPreset[];
+  onSaveCustomPreset?: (preset: CustomSynthPreset) => void;
+  onDeleteCustomPreset?: (id: string) => void;
+  isSignedIn?: boolean;
 }
 
 interface BeginnerInstrumentCard {
@@ -155,25 +185,34 @@ export const SynthConsole = memo(function SynthConsole({
   isSynthActiveAndPlaying,
   onToggleSynthPlay,
   onResetParams,
+  customPresets: propCustomPresets,
+  onSaveCustomPreset,
+  onDeleteCustomPreset,
+  isSignedIn = false,
 }: SynthConsoleProps) {
   const [studioMode, setStudioMode] = useState<"easy" | "advanced">("easy");
+  const [sequencerTab, setSequencerTab] = useState<"melody" | "bass">("melody");
   const [presetName, setPresetName] = useState<string>("");
-  const [customPresets, setCustomPresets] = useState<CustomSynthPreset[]>([]);
+  const [localPresets, setLocalPresets] = useState<CustomSynthPreset[]>([]);
   const [auditioningId, setAuditioningId] =
     useState<PreviewInstrumentId | null>(null);
   const auditionTimerRef = useRef<number | null>(null);
 
+  const customPresets = propCustomPresets ?? localPresets;
+
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as CustomSynthPreset[];
-        if (Array.isArray(parsed)) {
-          setCustomPresets(parsed);
+    if (!propCustomPresets) {
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as CustomSynthPreset[];
+          if (Array.isArray(parsed)) {
+            setLocalPresets(parsed);
+          }
         }
+      } catch {
+        // ignore storage errors
       }
-    } catch {
-      // ignore storage errors
     }
 
     return () => {
@@ -181,7 +220,7 @@ export const SynthConsole = memo(function SynthConsole({
         window.clearTimeout(auditionTimerRef.current);
       }
     };
-  }, []);
+  }, [propCustomPresets]);
 
   const triggerAudition = (
     instrument: PreviewInstrumentId,
@@ -312,7 +351,7 @@ export const SynthConsole = memo(function SynthConsole({
   };
 
   const persistPresets = (next: CustomSynthPreset[]) => {
-    setCustomPresets(next);
+    setLocalPresets(next);
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
@@ -332,12 +371,140 @@ export const SynthConsole = memo(function SynthConsole({
       params: { ...params },
     };
 
-    persistPresets([item, ...customPresets].slice(0, 8));
+    if (onSaveCustomPreset) {
+      onSaveCustomPreset(item);
+    } else {
+      persistPresets([item, ...localPresets].slice(0, 8));
+    }
     setPresetName("");
   };
 
   const handleDeletePreset = (id: string) => {
-    persistPresets(customPresets.filter((p) => p.id !== id));
+    if (onDeleteCustomPreset) {
+      onDeleteCustomPreset(id);
+    } else {
+      persistPresets(localPresets.filter((p) => p.id !== id));
+    }
+  };
+
+  const activeTimeline: SectionTimelineMap =
+    params.sectionTimeline ?? buildDefaultSectionTimeline("progressive");
+
+  const toggleTimelineCell = (
+    sectionId: ArrangementSectionId,
+    instrument: PreviewInstrumentId
+  ) => {
+    const base: SectionTimelineMap = params.sectionTimeline
+      ? {
+          A: [...params.sectionTimeline.A],
+          B: [...params.sectionTimeline.B],
+          climax: [...params.sectionTimeline.climax],
+          bridge: [...params.sectionTimeline.bridge],
+        }
+      : buildDefaultSectionTimeline("progressive");
+
+    const list = base[sectionId];
+    const has = list.includes(instrument);
+    base[sectionId] = has
+      ? list.filter((id) => id !== instrument)
+      : [...list, instrument];
+    onChangeParams({ sectionTimeline: base });
+  };
+
+  const expandBoolRowTo16 = (
+    row: boolean[] | undefined,
+    fallback: boolean[]
+  ): boolean[] => {
+    if (Array.isArray(row) && row.length === 16) return [...row];
+    if (Array.isArray(row) && row.length === 8) {
+      const out = new Array<boolean>(16).fill(false);
+      for (let i = 0; i < 8; i++) out[i * 2] = Boolean(row[i]);
+      return out;
+    }
+    return [...fallback];
+  };
+
+  const expandNoteRowTo16 = (
+    row: number[] | undefined,
+    fallback: number[]
+  ): number[] => {
+    if (Array.isArray(row) && row.length === 16) return [...row];
+    if (Array.isArray(row) && row.length === 8) {
+      const out = new Array<number>(16).fill(-1);
+      for (let i = 0; i < 8; i++) out[i * 2] = row[i] ?? -1;
+      return out;
+    }
+    return [...fallback];
+  };
+
+  const defaultDrumForStyle = buildDefaultDrumPattern(params.rhythmStyle);
+  const currentDrumPattern: CustomDrumPattern = {
+    kick: expandBoolRowTo16(
+      params.customDrumPattern?.kick,
+      defaultDrumForStyle.kick
+    ),
+    snare: expandBoolRowTo16(
+      params.customDrumPattern?.snare,
+      defaultDrumForStyle.snare
+    ),
+    hat: expandBoolRowTo16(
+      params.customDrumPattern?.hat,
+      defaultDrumForStyle.hat
+    ),
+  };
+
+  const toggleDrumStep = (
+    lane: keyof CustomDrumPattern,
+    stepIdx: number
+  ) => {
+    const nextLane = [...currentDrumPattern[lane]];
+    nextLane[stepIdx] = !nextLane[stepIdx];
+    onChangeParams({
+      useCustomDrumPattern: true,
+      customDrumPattern: {
+        ...currentDrumPattern,
+        [lane]: nextLane,
+      },
+    });
+  };
+
+  const currentScalePool =
+    CHORD_PROGRESSIONS[
+      ((params.progressionIndex % CHORD_PROGRESSIONS.length) +
+        CHORD_PROGRESSIONS.length) %
+        CHORD_PROGRESSIONS.length
+    ].scalePool;
+
+  const currentMelodySteps: number[] = expandNoteRowTo16(
+    params.customMelodySteps,
+    buildDefaultMelodyStepIndices(
+      params.progressionIndex,
+      params.arpPatternMode,
+      params.melodySeed
+    )
+  );
+
+  const toggleMelodyCell = (stepIdx: number, noteIdx: number) => {
+    const next = [...currentMelodySteps];
+    next[stepIdx] = next[stepIdx] === noteIdx ? -1 : noteIdx;
+    onChangeParams({
+      useCustomMelodySteps: true,
+      customMelodySteps: next,
+    });
+  };
+
+  const currentBassSteps: number[] = expandNoteRowTo16(
+    params.customBassSteps,
+    buildDefaultBassStepIndices(params.rhythmStyle, params.melodySeed)
+  );
+
+  const toggleBassCell = (stepIdx: number, noteIdx: number) => {
+    const next = [...currentBassSteps];
+    next[stepIdx] = next[stepIdx] === noteIdx ? -1 : noteIdx;
+    onChangeParams({
+      useCustomBassSteps: true,
+      customBassSteps: next,
+    });
   };
 
   const handleSurpriseCombination = () => {
@@ -949,10 +1116,475 @@ export const SynthConsole = memo(function SynthConsole({
 
             <div className="space-y-1 lg:text-right">
               <div className="text-xs text-slate-400">
-                Sequência Ativa (8 notas)
+                {params.useCustomMelodySteps
+                  ? "Melodia Manual (16 passos)"
+                  : "Sequência Ativa (8 notas)"}
               </div>
               <div className="text-xs font-mono tabular-nums text-amber-300">
-                {motifNotes.map((n) => n.label).join(" · ")}
+                {params.useCustomMelodySteps
+                  ? currentMelodySteps
+                      .map((idx) =>
+                        idx >= 0
+                          ? currentScalePool[idx % currentScalePool.length]?.label ?? "—"
+                          : "—"
+                      )
+                      .join(" · ")
+                  : motifNotes.map((n) => n.label).join(" · ")}
+              </div>
+            </div>
+          </div>
+
+          {/* Section Arrangement Timeline + Step Sequencer + MIDI Export */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {/* Section Arrangement Timeline */}
+            <div className="xl:col-span-6 rounded-lg border border-white/10 bg-[#07090E]/65 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-100">
+                    Linha do Tempo por Parte da Música
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    Escolha exatamente quais instrumentos entram em cada parte da faixa.
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-mono ${
+                    params.sectionTimeline ? "text-amber-300" : "text-slate-400"
+                  }`}
+                >
+                  {params.sectionTimeline ? "Timeline ativa" : "Modo automático"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeParams({
+                      sectionTimeline: buildDefaultSectionTimeline("progressive"),
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-md border border-white/10 bg-[#0E131E] text-[11px] text-slate-200 hover:border-amber-400/50 hover:text-amber-200 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Entrada Gradual
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeParams({
+                      sectionTimeline: buildDefaultSectionTimeline("acoustic-intro"),
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-md border border-white/10 bg-[#0E131E] text-[11px] text-slate-200 hover:border-amber-400/50 hover:text-amber-200 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Intro Acústica
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeParams({
+                      sectionTimeline: buildDefaultSectionTimeline("full"),
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-md border border-white/10 bg-[#0E131E] text-[11px] text-slate-200 hover:border-sky-400/50 hover:text-sky-200 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Banda Completa
+                </button>
+                {params.sectionTimeline && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeParams({ sectionTimeline: undefined })}
+                    className="px-2.5 py-1 rounded-md border border-rose-400/30 text-[11px] text-rose-300 hover:bg-rose-500/15 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Desligar Timeline
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px] border-collapse">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-white/10">
+                      <th className="text-left font-medium py-1.5 pr-2">
+                        Instrumento
+                      </th>
+                      {SECTION_TIMELINE_META.map((sec) => (
+                        <th
+                          key={sec.id}
+                          title={sec.hint}
+                          className="text-center font-medium py-1.5 px-1 whitespace-nowrap"
+                        >
+                          {sec.label.split(" ")[0]} {sec.label.split(" ")[1]}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {TIMELINE_INSTRUMENT_IDS.map((instId) => (
+                      <tr key={instId}>
+                        <td className="py-1.5 pr-2 text-slate-300 font-medium whitespace-nowrap">
+                          {TIMELINE_LABELS[instId]}
+                        </td>
+                        {SECTION_TIMELINE_META.map((sec) => {
+                          const enabled = activeTimeline[sec.id].includes(instId);
+                          return (
+                            <td key={sec.id} className="py-1 px-1 text-center">
+                              <button
+                                type="button"
+                                aria-pressed={enabled}
+                                aria-label={`${TIMELINE_LABELS[instId]} em ${sec.label}`}
+                                onClick={() => toggleTimelineCell(sec.id, instId)}
+                                className={`w-full h-6 rounded border text-[10px] font-mono transition-colors ${
+                                  enabled
+                                    ? params.sectionTimeline
+                                      ? "bg-amber-500/80 border-amber-400 text-slate-950 font-bold"
+                                      : "bg-sky-500/35 border-sky-400/50 text-sky-100"
+                                    : "bg-[#0E131E]/70 border-white/10 text-slate-600 hover:border-white/25"
+                                }`}
+                              >
+                                {enabled ? "ON" : "—"}
+                              </button>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Drum, Melody & Bass 16-Step Sequencer + Swing + MIDI Export */}
+            <div className="xl:col-span-6 rounded-lg border border-white/10 bg-[#07090E]/65 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-100">
+                    Sequenciador 16 Passos, Groove (Swing) e MIDI (.mid)
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    Edite a batida, a melodia e o baixo em 16 tempos (semicolcheias) com suporte total a arquivos .mid.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadMidiTrackFile(params, "arranjo-estudio", 30)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-400/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FileMusic className="w-3.5 h-3.5" />
+                  <span>Exportar MIDI (.mid)</span>
+                </button>
+              </div>
+
+              {/* Swing / Groove Control */}
+              <div className="rounded-lg border border-white/10 bg-[#0B0F18] px-3 py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                <div className="flex items-center justify-between sm:w-44 shrink-0 text-[11px]">
+                  <label
+                    htmlFor="seq-swing"
+                    className="font-medium text-slate-200"
+                  >
+                    Swing / Groove
+                  </label>
+                  <span className="font-mono tabular-nums text-amber-400">
+                    {Math.round((params.swingAmount ?? 0.08) * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="seq-swing"
+                  type="range"
+                  min={0}
+                  max={0.6}
+                  step={0.01}
+                  value={params.swingAmount ?? 0.08}
+                  onChange={(e) =>
+                    onChangeParams({ swingAmount: Number(e.target.value) })
+                  }
+                  aria-label="Groove e Swing das semicolcheias"
+                  className="w-full solaris-slider"
+                />
+              </div>
+
+              {/* 16-Step Drum Grid */}
+              <div className="space-y-2 border-t border-white/10 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-slate-300">
+                    Grade de Bateria (16 passos)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeParams({
+                          useCustomDrumPattern: !params.useCustomDrumPattern,
+                          customDrumPattern: currentDrumPattern,
+                        })
+                      }
+                      className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        params.useCustomDrumPattern
+                          ? "bg-amber-500/20 border-amber-400/60 text-amber-200"
+                          : "bg-[#0E131E] border-white/15 text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {params.useCustomDrumPattern
+                        ? "Grade Manual Ativa"
+                        : "Ativar Grade Manual"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeParams({
+                          useCustomDrumPattern: true,
+                          customDrumPattern: buildDefaultDrumPattern(
+                            params.rhythmStyle
+                          ),
+                        })
+                      }
+                      className="px-2 py-0.5 rounded border border-white/10 text-[11px] text-slate-300 hover:border-white/30 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Copiar do Estilo
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto pb-1">
+                  <div className="min-w-[440px] space-y-1.5">
+                    {(
+                      [
+                        { key: "hat", label: "Chimbal" },
+                        { key: "snare", label: "Caixa" },
+                        { key: "kick", label: "Bumbo" },
+                      ] as const
+                    ).map((lane) => (
+                      <div
+                        key={lane.key}
+                        className="grid grid-cols-[54px_repeat(16,minmax(20px,1fr))] items-center gap-1"
+                      >
+                        <span className="text-[11px] text-slate-400 font-medium truncate">
+                          {lane.label}
+                        </span>
+                        {currentDrumPattern[lane.key].map((active, stepIdx) => (
+                          <button
+                            key={stepIdx}
+                            type="button"
+                            aria-pressed={active}
+                            aria-label={`${lane.label} passo ${stepIdx + 1}`}
+                            onClick={() => toggleDrumStep(lane.key, stepIdx)}
+                            className={`h-6 rounded border text-[10px] font-mono tabular-nums transition-colors ${
+                              active
+                                ? lane.key === "kick"
+                                  ? "bg-amber-500 border-amber-400 text-slate-950 font-bold"
+                                  : lane.key === "snare"
+                                    ? "bg-sky-400 border-sky-300 text-slate-950 font-bold"
+                                    : "bg-emerald-400/80 border-emerald-300 text-slate-950 font-bold"
+                                : stepIdx % 4 === 0
+                                  ? "bg-[#111827] border-white/20 text-slate-400 hover:border-white/35"
+                                  : "bg-[#0B0F18] border-white/10 text-slate-600 hover:border-white/25"
+                            }`}
+                          >
+                            {stepIdx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 16-Step Melody / Bassline Switchable Grid */}
+              <div className="space-y-2.5 border-t border-white/10 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div
+                    role="tablist"
+                    aria-label="Alternar editor entre Melodia e Linha de Baixo"
+                    className="inline-flex items-center p-0.5 rounded-lg bg-[#0B0F18] border border-white/10"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sequencerTab === "melody"}
+                      onClick={() => setSequencerTab("melody")}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        sequencerTab === "melody"
+                          ? "bg-amber-500 text-slate-950 font-semibold"
+                          : "text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      Melodia{params.useCustomMelodySteps ? " · Manual" : ""}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sequencerTab === "bass"}
+                      onClick={() => setSequencerTab("bass")}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        sequencerTab === "bass"
+                          ? "bg-sky-400 text-slate-950 font-semibold"
+                          : "text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      Baixo{params.useCustomBassSteps ? " · Manual" : ""}
+                    </button>
+                  </div>
+
+                  {sequencerTab === "melody" ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeParams({
+                            useCustomMelodySteps: !params.useCustomMelodySteps,
+                            customMelodySteps: currentMelodySteps,
+                          })
+                        }
+                        className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          params.useCustomMelodySteps
+                            ? "bg-amber-500/20 border-amber-400/60 text-amber-200"
+                            : "bg-[#0E131E] border-white/15 text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {params.useCustomMelodySteps
+                          ? "Melodia Manual Ativa"
+                          : "Ativar Melodia Manual"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeParams({
+                            useCustomMelodySteps: false,
+                            customMelodySteps: buildDefaultMelodyStepIndices(
+                              params.progressionIndex,
+                              params.arpPatternMode,
+                              params.melodySeed
+                            ),
+                          })
+                        }
+                        className="px-2 py-0.5 rounded border border-white/10 text-[11px] text-slate-300 hover:border-white/30 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Usar Automática
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeParams({
+                            useCustomBassSteps: !params.useCustomBassSteps,
+                            customBassSteps: currentBassSteps,
+                          })
+                        }
+                        className={`px-2 py-0.5 rounded border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          params.useCustomBassSteps
+                            ? "bg-sky-500/20 border-sky-400/60 text-sky-200"
+                            : "bg-[#0E131E] border-white/15 text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {params.useCustomBassSteps
+                          ? "Baixo Manual Ativo"
+                          : "Ativar Baixo Manual"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeParams({
+                            useCustomBassSteps: true,
+                            customBassSteps: buildDefaultBassStepIndices(
+                              params.rhythmStyle,
+                              params.melodySeed
+                            ),
+                          })
+                        }
+                        className="px-2 py-0.5 rounded border border-white/10 text-[11px] text-slate-300 hover:border-white/30 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Copiar do Estilo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeParams({
+                            useCustomBassSteps: false,
+                          })
+                        }
+                        className="px-2 py-0.5 rounded border border-white/10 text-[11px] text-slate-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Automático
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto pb-1">
+                  <div className="min-w-[440px] space-y-1">
+                    <div className="grid grid-cols-[54px_repeat(16,minmax(20px,1fr))] items-center gap-1 pb-0.5">
+                      <span className="text-[10px] text-slate-500">Tempo</span>
+                      {Array.from({ length: 16 }, (_, stepIdx) => (
+                        <span
+                          key={stepIdx}
+                          className={`text-center text-[10px] font-mono tabular-nums ${
+                            stepIdx % 4 === 0
+                              ? "text-slate-300 font-semibold"
+                              : "text-slate-600"
+                          }`}
+                        >
+                          {stepIdx + 1}
+                        </span>
+                      ))}
+                    </div>
+
+                    {[...currentScalePool]
+                      .map((n, origIdx) => ({ note: n, origIdx }))
+                      .reverse()
+                      .map(({ note, origIdx }) => {
+                        const steps =
+                          sequencerTab === "melody"
+                            ? currentMelodySteps
+                            : currentBassSteps;
+                        return (
+                          <div
+                            key={`${note.label}-${origIdx}`}
+                            className="grid grid-cols-[54px_repeat(16,minmax(20px,1fr))] items-center gap-1"
+                          >
+                            <span className="text-[10px] font-mono tabular-nums text-slate-400 truncate">
+                              {sequencerTab === "bass"
+                                ? `${origIdx + 1}ª ${note.label.replace(/\d+$/, "")}`
+                                : note.label}
+                            </span>
+                            {steps.map((selectedIdx, stepIdx) => {
+                              const isSelected = selectedIdx === origIdx;
+                              return (
+                                <button
+                                  key={stepIdx}
+                                  type="button"
+                                  aria-pressed={isSelected}
+                                  aria-label={`${
+                                    sequencerTab === "melody"
+                                      ? "Melodia"
+                                      : "Baixo"
+                                  } nota ${note.label} no passo ${stepIdx + 1}`}
+                                  onClick={() =>
+                                    sequencerTab === "melody"
+                                      ? toggleMelodyCell(stepIdx, origIdx)
+                                      : toggleBassCell(stepIdx, origIdx)
+                                  }
+                                  className={`h-5 rounded border transition-colors ${
+                                    isSelected
+                                      ? sequencerTab === "melody"
+                                        ? "bg-amber-500 border-amber-300"
+                                        : "bg-sky-400 border-sky-200"
+                                      : stepIdx % 4 === 0
+                                        ? "bg-[#111827] border-white/20 hover:border-sky-400/50"
+                                        : "bg-[#0E131E]/80 border-white/10 hover:border-sky-400/40"
+                                  }`}
+                                />
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1515,12 +2147,144 @@ export const SynthConsole = memo(function SynthConsole({
             </div>
           </div>
 
-          {/* Saved Custom Presets (localStorage) */}
+          {/* Creative Studio Effects (Delay, Drive & LFO Modulation) */}
+          <div className="border-t border-white/10 pt-6 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-sky-400 font-mono">
+                Efeitos Criativos de Estúdio
+              </h3>
+              <span className="text-xs text-slate-400">
+                Eco estéreo sincronizado, saturação analógica e modulação LFO no filtro
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="space-y-2 rounded-lg border border-white/10 bg-[#07090E]/60 p-4">
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="fx-delay"
+                    className="text-slate-200 font-medium"
+                  >
+                    Eco / Delay Estéreo
+                  </label>
+                  <span className="font-mono tabular-nums text-sky-400">
+                    {Math.round((params.delayMix ?? 0.46) * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="fx-delay"
+                  type="range"
+                  min={0}
+                  max={0.85}
+                  step={0.01}
+                  value={params.delayMix ?? 0.46}
+                  onChange={(e) =>
+                    onChangeParams({ delayMix: Number(e.target.value) })
+                  }
+                  className="w-full solaris-slider"
+                />
+                <p className="text-xs text-slate-500">
+                  Repetições L/R sincronizadas ao BPM em colcheia pontuada.
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-white/10 bg-[#07090E]/60 p-4">
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="fx-drive"
+                    className="text-slate-200 font-medium"
+                  >
+                    Drive / Saturação
+                  </label>
+                  <span className="font-mono tabular-nums text-amber-400">
+                    {Math.round((params.driveAmount ?? 0) * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="fx-drive"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={params.driveAmount ?? 0}
+                  onChange={(e) =>
+                    onChangeParams({ driveAmount: Number(e.target.value) })
+                  }
+                  className="w-full solaris-slider"
+                />
+                <p className="text-xs text-slate-500">
+                  Calor analógico de válvulas ou peso industrial controlado.
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-white/10 bg-[#07090E]/60 p-4">
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="fx-lfo-depth"
+                    className="text-slate-200 font-medium"
+                  >
+                    Profundidade LFO
+                  </label>
+                  <span className="font-mono tabular-nums text-sky-400">
+                    {Math.round((params.lfoDepth ?? 0.28) * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="fx-lfo-depth"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={params.lfoDepth ?? 0.28}
+                  onChange={(e) =>
+                    onChangeParams({ lfoDepth: Number(e.target.value) })
+                  }
+                  className="w-full solaris-slider"
+                />
+                <p className="text-xs text-slate-500">
+                  Intensidade da varredura automática no filtro dos sintetizadores.
+                </p>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-white/10 bg-[#07090E]/60 p-4">
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="fx-lfo-rate"
+                    className="text-slate-200 font-medium"
+                  >
+                    Velocidade LFO
+                  </label>
+                  <span className="font-mono tabular-nums text-amber-400">
+                    {(params.lfoRateHz ?? 0.15).toFixed(2)} Hz
+                  </span>
+                </div>
+                <input
+                  id="fx-lfo-rate"
+                  type="range"
+                  min={0.08}
+                  max={8}
+                  step={0.02}
+                  value={params.lfoRateHz ?? 0.15}
+                  onChange={(e) =>
+                    onChangeParams({ lfoRateHz: Number(e.target.value) })
+                  }
+                  className="w-full solaris-slider"
+                />
+                <p className="text-xs text-slate-500">
+                  Oscilação lenta (ambiente) ou rápida (efeito pulsante).
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Saved Custom Presets (localStorage + Cloud) */}
           <div className="border-t border-white/10 pt-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h3 className="text-sm font-semibold text-slate-100">
-                  Presets Personalizados (Salvos no Navegador)
+                  {isSignedIn
+                    ? "Presets Personalizados (Salvos no Navegador e Nuvem)"
+                    : "Presets Personalizados (Salvos no Navegador)"}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Salve suas combinações favoritas de instrumentos, timbre e
@@ -1568,8 +2332,9 @@ export const SynthConsole = memo(function SynthConsole({
                       <div className="text-xs font-semibold text-slate-100 truncate">
                         {preset.name}
                       </div>
-                      <div className="text-[11px] font-mono tabular-nums text-slate-400">
+                      <div className="text-[11px] font-mono tabular-nums text-slate-400 truncate">
                         {preset.params.tempoBpm} BPM · {preset.createdAt}
+                        {preset.syncedInCloud ? " · Nuvem" : ""}
                       </div>
                     </button>
                     <button

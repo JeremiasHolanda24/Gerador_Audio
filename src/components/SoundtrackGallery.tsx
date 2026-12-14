@@ -1,17 +1,24 @@
-import { memo, useState } from "react";
+import { memo } from "react";
+import type { User } from "firebase/auth";
 import {
+  Cloud,
   Disc3,
   Download,
+  FileMusic,
   FolderArchive,
   Loader2,
+  LogIn,
+  LogOut,
   Pause,
   Play,
+  RefreshCw,
   SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
-import { STUDIO_ALBUM_COVER, SYNTH_TIMBRES } from "../data/presets";
+import { SYNTH_TIMBRES } from "../data/presets";
 import { ActiveThemeSource, GeneratedTrack } from "../types/solaris";
+import { TrackCoverArt } from "./TrackCoverArt";
 
 interface SoundtrackGalleryProps {
   tracks: GeneratedTrack[];
@@ -21,10 +28,19 @@ interface SoundtrackGalleryProps {
   downloadingStemsId: string | null;
   stemsProgressText: string | null;
   playbackError: string | null;
+  authReady: boolean;
+  user: User | null;
+  isSyncingCloud: boolean;
+  cloudSyncError: string | null;
+  onDismissCloudError: () => void;
+  onSignInGoogle: () => void;
+  onSignOutGoogle: () => void;
+  onSyncCloudNow: () => void;
   onDismissError: () => void;
   onPlayTrack: (trackId: string) => void;
   onEditInSynth: (trackId: string) => void;
   onDownloadTrack: (trackId: string) => void;
+  onDownloadMidi: (trackId: string) => void;
   onDownloadStems: (trackId: string) => void;
   onDeleteTrack: (trackId: string) => void;
 }
@@ -37,15 +53,22 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
   downloadingStemsId,
   stemsProgressText,
   playbackError,
+  authReady,
+  user,
+  isSyncingCloud,
+  cloudSyncError,
+  onDismissCloudError,
+  onSignInGoogle,
+  onSignOutGoogle,
+  onSyncCloudNow,
   onDismissError,
   onPlayTrack,
   onEditInSynth,
   onDownloadTrack,
+  onDownloadMidi,
   onDownloadStems,
   onDeleteTrack,
 }: SoundtrackGalleryProps) {
-  const [coverFailed, setCoverFailed] = useState(false);
-
   const formatBytes = (bytes: number): string => {
     if (!bytes) return "Áudio otimizado";
     const mb = bytes / (1024 * 1024);
@@ -61,15 +84,14 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/10 pb-6">
         <div className="space-y-2">
           <p className="text-xs font-mono uppercase tracking-wider text-amber-400">
-            Histórico Persistente no Navegador
+            Histórico Local e Nuvem
           </p>
           <h2 className="font-display text-2xl sm:text-3xl font-semibold text-slate-50">
             Galeria de Músicas Criadas
           </h2>
           <p className="text-sm text-slate-300">
-            Suas faixas ficam armazenadas em cache local para reprodução
-            instantânea, download completo ou exportação de instrumentos
-            separados (Stems .zip).
+            Suas faixas ficam salvas para reprodução imediata, exportação em
+            áudio, partitura MIDI (.mid) ou instrumentos separados (Stems .zip).
           </p>
         </div>
 
@@ -78,6 +100,97 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
           {tracks.length === 1 ? "faixa salva" : "faixas salvas"}
         </div>
       </div>
+
+      {/* Google Account Cloud Sync Strip */}
+      <div className="rounded-lg border border-white/10 bg-[#07090E]/75 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <Cloud
+            className={`w-4 h-4 shrink-0 ${
+              user ? "text-sky-400" : "text-slate-400"
+            }`}
+          />
+          {!authReady ? (
+            <span className="text-xs text-slate-400">
+              Verificando conta na nuvem...
+            </span>
+          ) : user ? (
+            <div className="min-w-0 text-xs text-slate-200 truncate">
+              <span className="font-semibold text-slate-100">
+                {user.displayName || user.email || "Conta Google"}
+              </span>
+              <span className="text-slate-500 mx-1.5" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-sky-300">Conectado à nuvem</span>
+            </div>
+          ) : (
+            <span className="text-xs text-slate-300 leading-relaxed">
+              Sincronize suas músicas e presets entre dispositivos com sua conta
+              Google.
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {authReady && !user && (
+            <button
+              type="button"
+              onClick={onSignInGoogle}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-200 hover:bg-sky-500/30 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Entrar com Google</span>
+            </button>
+          )}
+          {authReady && user && (
+            <>
+              <button
+                type="button"
+                disabled={isSyncingCloud}
+                onClick={onSyncCloudNow}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              >
+                {isSyncingCloud ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Sincronizando...</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Sincronizar Agora</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onSignOutGoogle}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 text-slate-300 hover:text-white hover:border-white/30 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sair</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {cloudSyncError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-400/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200 flex items-center justify-between gap-3"
+        >
+          <span>{cloudSyncError}</span>
+          <button
+            type="button"
+            onClick={onDismissCloudError}
+            aria-label="Fechar aviso de sincronização"
+            className="p-1 rounded text-amber-300 hover:text-white transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {playbackError && (
         <div
@@ -127,20 +240,15 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
               >
                 <div className="flex items-start gap-4 min-w-0">
                   <div className="w-14 h-14 rounded-lg overflow-hidden border border-white/10 bg-[#131A29] shrink-0">
-                    {!coverFailed ? (
-                      <img
-                        src={STUDIO_ALBUM_COVER}
-                        alt={track.title}
-                        referrerPolicy="no-referrer"
-                        decoding="async"
-                        onError={() => setCoverFailed(true)}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center">
-                        <Disc3 className="w-6 h-6 text-amber-400" />
-                      </div>
-                    )}
+                    <TrackCoverArt
+                      title={track.title}
+                      timbre={track.timbre}
+                      bpm={track.bpm}
+                      coverSeed={track.coverSeed}
+                      progressionIndex={track.synthParams?.progressionIndex}
+                      size="sm"
+                      className="w-full h-full"
+                    />
                   </div>
 
                   <div className="min-w-0 space-y-1">
@@ -168,6 +276,12 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
                           <span className="text-emerald-400">Em cache</span>
                         </>
                       )}
+                      {track.syncedInCloud && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-sky-300">Na nuvem</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span>{track.createdAt}</span>
                     </div>
@@ -177,12 +291,12 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     disabled={isPreparing}
                     onClick={() => onPlayTrack(track.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
                       isPlayingThis
                         ? "bg-amber-500 text-slate-950"
                         : "bg-white/10 hover:bg-white/15 text-slate-100"
@@ -219,7 +333,7 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
                     type="button"
                     disabled={isPreparing}
                     onClick={() => onDownloadTrack(track.id)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-white/15 text-slate-200 hover:border-white/30 disabled:opacity-50 text-xs font-medium transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-white/15 text-slate-200 hover:border-white/30 disabled:opacity-50 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>
@@ -229,10 +343,20 @@ export const SoundtrackGallery = memo(function SoundtrackGallery({
 
                   <button
                     type="button"
+                    onClick={() => onDownloadMidi(track.id)}
+                    title="Exportar partitura e notas desta faixa em arquivo MIDI (.mid)"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/15 text-slate-200 hover:border-sky-400/50 hover:text-sky-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <FileMusic className="w-3.5 h-3.5" />
+                    <span>MIDI (.mid)</span>
+                  </button>
+
+                  <button
+                    type="button"
                     disabled={Boolean(downloadingStemsId)}
                     onClick={() => onDownloadStems(track.id)}
                     title="Baixar cada instrumento separado em um arquivo .zip"
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-amber-500/35 text-amber-200 hover:bg-amber-500/15 disabled:opacity-50 text-xs font-medium transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-amber-500/35 text-amber-200 hover:bg-amber-500/15 disabled:opacity-50 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                   >
                     {isExportingStems ? (
                       <>

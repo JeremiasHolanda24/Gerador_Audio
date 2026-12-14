@@ -1,9 +1,9 @@
 import { ArrayBufferTarget, Muxer } from "webm-muxer";
-import { AudioExportFormat, ExportMode } from "../types/solaris";
+import { AudioExportFormat, ExportMode, SynthParams } from "../types/solaris";
 import {
   OptimizeAudioOptions,
   encodePcmToFlacArrayBuffer,
-  encodePcmToMp3ArrayBuffer,
+  encodePcmToMp3ArrayBufferAsync,
   encodePcmToWavArrayBuffer,
   optimizeRawAudio,
   quantizeFloatToPcm16,
@@ -47,9 +47,7 @@ let workerVerifiedPromise: Promise<boolean> | null = null;
 let nextWorkerJobId = 1;
 const pendingWorkerJobs = new Map<number, PendingWorkerJob>();
 
-function disableAndClearWorker(reason?: string): void {
-  void reason;
-  workerDisabled = true;
+function resetWorkerOnTimeout(): void {
   workerVerifiedPromise = null;
   pendingWorkerJobs.forEach((job) => {
     window.clearTimeout(job.timerId);
@@ -64,6 +62,12 @@ function disableAndClearWorker(reason?: string): void {
     }
     sharedWorker = null;
   }
+}
+
+function disableAndClearWorker(reason?: string): void {
+  void reason;
+  workerDisabled = true;
+  resetWorkerOnTimeout();
 }
 
 function getOrBootWorker(): Worker | null {
@@ -105,18 +109,24 @@ function sendWorkerRequest(
   sampleRate: number,
   exportMode: ExportMode,
   timeoutMs: number,
-  disableOnTimeout: boolean
+  timeoutBehavior: "disable" | "reset" | "ignore",
+  extra?: {
+    exportFormat?: AudioExportFormat;
+    synthParams?: SynthParams;
+    targetDurationSeconds?: number;
+  }
 ): Promise<Extract<AudioExportWorkerResponse, { ok: true }> | null> {
   const id = nextWorkerJobId++;
   return new Promise((resolve) => {
     const timerId = window.setTimeout(() => {
       if (!pendingWorkerJobs.has(id)) return;
       pendingWorkerJobs.delete(id);
-      if (disableOnTimeout) {
+      if (timeoutBehavior === "disable") {
         disableAndClearWorker("worker timeout");
-      } else {
-        resolve(null);
+      } else if (timeoutBehavior === "reset") {
+        resetWorkerOnTimeout();
       }
+      resolve(null);
     }, timeoutMs);
 
     pendingWorkerJobs.set(id, { resolve, timerId });
@@ -128,10 +138,16 @@ function sendWorkerRequest(
       rightBuffer,
       sampleRate,
       exportMode,
+      exportFormat: extra?.exportFormat,
+      synthParams: extra?.synthParams,
+      targetDurationSeconds: extra?.targetDurationSeconds,
     };
 
     try {
-      worker.postMessage(payload, [leftBuffer, rightBuffer]);
+      const transfers: Transferable[] = [];
+      if (leftBuffer.byteLength > 0) transfers.push(leftBuffer);
+      if (rightBuffer.byteLength > 0) transfers.push(rightBuffer);
+      worker.postMessage(payload, transfers);
     } catch {
       pendingWorkerJobs.delete(id);
       window.clearTimeout(timerId);
@@ -152,16 +168,24 @@ async function ensureWorkerHealthy(): Promise<Worker | null> {
       new ArrayBuffer(0),
       44100,
       "seamless-loop",
-      600,
-      true
+      4500,
+      "reset"
     ).then((res) => res !== null);
   }
 
   const healthy = await workerVerifiedPromise;
   if (!healthy || workerDisabled || !sharedWorker) {
+    if (!healthy && !workerDisabled) {
+      workerVerifiedPromise = null;
+    }
     return null;
   }
   return sharedWorker;
+}
+
+export function warmUpAudioWorker(): void {
+  if (typeof window === "undefined") return;
+  void ensureWorkerHealthy();
 }
 
 function cloneChannelArrayBuffer(channel: Float32Array): ArrayBuffer {
@@ -171,7 +195,7 @@ function cloneChannelArrayBuffer(channel: Float32Array): ArrayBuffer {
 }
 
 async function runWorkerEncodeTask(
-  task: Exclude<WorkerEncodeTask, "ping">,
+  task: Exclude<WorkerEncodeTask, "ping" | "render-pcm" | "render-and-encode">,
   leftBuffer: ArrayBuffer,
   rightBuffer: ArrayBuffer,
   sampleRate: number,
@@ -181,6 +205,8 @@ async function runWorkerEncodeTask(
   if (!worker) {
     return null;
   }
+  const estimatedSec = Math.max(10, Math.round(leftBuffer.byteLength / (4 * Math.max(1, sampleRate))));
+  const timeoutMs = Math.max(20000, Math.min(90000, estimatedSec * 600));
   return sendWorkerRequest(
     worker,
     task,
@@ -188,9 +214,149 @@ async function runWorkerEncodeTask(
     rightBuffer,
     sampleRate,
     exportMode,
-    5000,
-    true
+    timeoutMs,
+    "reset"
   );
+}
+
+export async function renderPcmInWorker(
+  synthParams: SynthParams,
+  targetDurationSeconds: number,
+  exportMode: ExportMode,
+  exportFormat: AudioExportFormat
+): Promise<{
+  left: Float32Array;
+  right: Float32Array;
+  sampleRate: number;
+  actualDurationSeconds: number;
+} | null> {
+  const worker = await ensureWorkerHealthy();
+  if (!worker) return null;
+
+  const timeoutMs = Math.max(
+    25000,
+    Math.min(90000, Math.round(targetDurationSeconds * 650))
+  );
+  const res = await sendWorkerRequest(
+    worker,
+    "render-pcm",
+    new ArrayBuffer(0),
+    new ArrayBuffer(0),
+    exportFormat === "opus-webm" ? 48000 : 44100,
+    exportMode,
+    timeoutMs,
+    "reset",
+    {
+      exportFormat,
+      synthParams,
+      targetDurationSeconds,
+    }
+  );
+  if (!res?.leftFloatBuffer || !res.rightFloatBuffer) {
+    return null;
+  }
+  return {
+    left: new Float32Array(res.leftFloatBuffer),
+    right: new Float32Array(res.rightFloatBuffer),
+    sampleRate: res.sampleRate,
+    actualDurationSeconds:
+      res.actualDurationSeconds ??
+      Math.round((res.frameCount / res.sampleRate) * 10) / 10,
+  };
+}
+
+export async function renderAndPackageInWorker(
+  synthParams: SynthParams,
+  targetDurationSeconds: number,
+  exportMode: ExportMode,
+  exportFormat: "mp3" | "flac" | "wav"
+): Promise<{
+  blob: Blob;
+  audioUrl: string;
+  byteLength: number;
+  wavBaselineBytes: number;
+  savingsPercent: number;
+  actualDurationSeconds: number;
+  format: AudioExportFormat;
+  fileExtension: string;
+  mimeType: string;
+  engineLabel: string;
+  left: Float32Array;
+  right: Float32Array;
+  sampleRate: number;
+} | null> {
+  const worker = await ensureWorkerHealthy();
+  if (!worker) return null;
+
+  const perSecondBudget = exportFormat === "mp3" ? 1100 : 750;
+  const timeoutMs = Math.max(
+    exportFormat === "mp3" ? 35000 : 28000,
+    Math.min(135000, Math.round(targetDurationSeconds * perSecondBudget))
+  );
+  const res = await sendWorkerRequest(
+    worker,
+    "render-and-encode",
+    new ArrayBuffer(0),
+    new ArrayBuffer(0),
+    44100,
+    exportMode,
+    timeoutMs,
+    "reset",
+    {
+      exportFormat,
+      synthParams,
+      targetDurationSeconds,
+    }
+  );
+  if (!res?.encodedBuffer || !res.leftFloatBuffer || !res.rightFloatBuffer) {
+    return null;
+  }
+
+  const fileExtension = exportFormat;
+  const mimeType =
+    exportFormat === "mp3"
+      ? "audio/mpeg"
+      : exportFormat === "wav"
+        ? "audio/wav"
+        : "audio/flac";
+  const engineLabel =
+    exportFormat === "mp3"
+      ? exportMode === "seamless-loop"
+        ? "Loop Perfeito · MP3 192 kbps"
+        : "Faixa Completa · MP3 192 kbps"
+      : exportFormat === "wav"
+        ? exportMode === "seamless-loop"
+          ? "Loop Perfeito · WAV Otimizado"
+          : "Faixa Completa · WAV Otimizado"
+        : exportMode === "seamless-loop"
+          ? "Loop Perfeito · FLAC Sem Perdas"
+          : "Faixa Completa · FLAC Sem Perdas";
+
+  const blob = new Blob([res.encodedBuffer], { type: mimeType });
+  const wavBaselineBytes = 44 + res.frameCount * 2 * 2;
+  const savingsPercent = Math.max(
+    0,
+    Math.round((1 - blob.size / wavBaselineBytes) * 100)
+  );
+  const actualDurationSeconds =
+    res.actualDurationSeconds ??
+    Math.round((res.frameCount / res.sampleRate) * 10) / 10;
+
+  return {
+    blob,
+    audioUrl: URL.createObjectURL(blob),
+    byteLength: blob.size,
+    wavBaselineBytes,
+    savingsPercent,
+    actualDurationSeconds,
+    format: exportFormat,
+    fileExtension,
+    mimeType,
+    engineLabel,
+    left: new Float32Array(res.leftFloatBuffer),
+    right: new Float32Array(res.rightFloatBuffer),
+    sampleRate: res.sampleRate,
+  };
 }
 
 // ============================================================================
@@ -223,7 +389,11 @@ export async function encodePcmToMp3Blob(
   sampleRate: number
 ): Promise<Blob> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  const buffer = encodePcmToMp3ArrayBuffer(leftPcm16, rightPcm16, sampleRate);
+  const buffer = await encodePcmToMp3ArrayBufferAsync(
+    leftPcm16,
+    rightPcm16,
+    sampleRate
+  );
   return new Blob([buffer], { type: "audio/mpeg" });
 }
 
