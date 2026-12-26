@@ -15,7 +15,7 @@ import {
   Timestamp,
   updateDoc,
 } from "firebase/firestore";
-import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { toFirestoreSynthParams } from "../../src/lib/cloudSynthParams";
 import {
   DEFAULT_SYNTH_PARAMS,
@@ -93,6 +93,61 @@ describe("regras do Firestore", () => {
         updatedAt: serverTimestamp(),
       })
     );
+  });
+
+  it("aceita o maior conjunto de parâmetros, ao criar e ao atualizar", async () => {
+    const all = [
+      "piano", "violin", "acousticGuitar", "guitar", "bass", "flute",
+      "drums", "pad", "sub", "wind", "sonar", "arp",
+    ] as const;
+    const beats = Array.from({ length: 16 }, (_, i) => i % 2 === 0);
+    const notes = Array.from({ length: 16 }, (_, i) => i % 8);
+    const synthParams = toFirestoreSynthParams({
+      ...DEFAULT_SYNTH_PARAMS,
+      mutedInstruments: [...all],
+      soloedInstruments: [...all],
+      sectionTimeline: {
+        A: [...all],
+        B: [...all],
+        climax: [...all],
+        bridge: [...all],
+      },
+      useCustomDrumPattern: true,
+      customDrumPattern: { kick: beats, snare: beats, hat: beats },
+      useCustomMelodySteps: true,
+      customMelodySteps: notes,
+      useCustomBassSteps: true,
+      customBassSteps: notes,
+    });
+    expect(Object.keys(synthParams)).toHaveLength(50);
+    await assertSucceeds(
+      setDoc(doc(db(), PATH), track({ synthParams, isFavorite: true }))
+    );
+    await assertSucceeds(
+      updateDoc(doc(db(), PATH), {
+        synthParams,
+        title: "Outro título",
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(db(), "users/uidA/presets/preset-1"), {
+        id: "preset-1",
+        ownerId: "uidA",
+        name: "Meu preset",
+        createdAtLabel: "Agora",
+        synthParams,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it("recusa parâmetro fora da faixa ou de outro tipo", async () => {
+    for (const bad of [{ pianoGain: "1" }, { eqLowDb: 99 }, { drumFills: 1 }]) {
+      const synthParams = { ...track().synthParams, ...bad };
+      await assertFails(setDoc(doc(db(), PATH), track({ synthParams })));
+    }
   });
 
   it("recusa conteúdo inválido no padrão de bateria", async () => {

@@ -36,7 +36,7 @@ service cloud.firestore {
     }
 
     function isUnitGain(v) {
-      return v is number && v >= 0 && v <= 1;
+      return v >= 0 && v <= 1;
     }
 
     function isBoundedInstrumentList(list) {
@@ -72,39 +72,34 @@ service cloud.firestore {
         isBoundedInstrumentList(tl.climax) && isBoundedInstrumentList(tl.bridge);
     }
 
-    // Campos criados pela expansão do sintetizador (todos opcionais)
+    // Opcionais: o valor padrão do get() sempre passa na checagem.
+    // Há um limite de 1000 expressões por operação; os testes cobrem o pior caso.
     function isValidExtraSynthParams(sp) {
       return
-        (!('swingAmount' in sp) || (sp.swingAmount is number && sp.swingAmount >= 0 && sp.swingAmount <= 0.6)) &&
-        (!('delayMix' in sp) || isUnitGain(sp.delayMix)) &&
-        (!('driveAmount' in sp) || isUnitGain(sp.driveAmount)) &&
-        (!('lfoDepth' in sp) || isUnitGain(sp.lfoDepth)) &&
-        (!('lfoRateHz' in sp) || (sp.lfoRateHz is number && sp.lfoRateHz >= 0.05 && sp.lfoRateHz <= 12)) &&
-        (!('eqLowDb' in sp) || (sp.eqLowDb is number && sp.eqLowDb >= -12 && sp.eqLowDb <= 12)) &&
-        (!('eqMidDb' in sp) || (sp.eqMidDb is number && sp.eqMidDb >= -12 && sp.eqMidDb <= 12)) &&
-        (!('eqHighDb' in sp) || (sp.eqHighDb is number && sp.eqHighDb >= -12 && sp.eqHighDb <= 12)) &&
-        (!('masteringProfile' in sp) || sp.masteringProfile in ['clean', 'industrial-weight', 'cinema-epic', 'lofi-tape']) &&
-        (!('transposeSemitones' in sp) || (sp.transposeSemitones is int && sp.transposeSemitones >= -12 && sp.transposeSemitones <= 12)) &&
-        (!('timeSignature' in sp) || sp.timeSignature in ['4/4', '3/4', '6/8', '5/4']) &&
-        (!('harmonicContrast' in sp) || sp.harmonicContrast is bool) &&
-        (!('drumFills' in sp) || sp.drumFills is bool) &&
-        (!('melodyEvolution' in sp) || sp.melodyEvolution in ['static', 'call-response', 'improvised']) &&
-        (!('arpFollowChords' in sp) || sp.arpFollowChords is bool) &&
-        (!('bassGlide' in sp) || sp.bassGlide is bool) &&
-        (!('guitarTone' in sp) || sp.guitarTone in ['clean', 'crunch-rock']);
+        sp.get('swingAmount', 0) >= 0 && sp.get('swingAmount', 0) <= 0.6 &&
+        sp.get('delayMix', 0) >= 0 && sp.get('delayMix', 0) <= 1 &&
+        sp.get('driveAmount', 0) >= 0 && sp.get('driveAmount', 0) <= 1 &&
+        sp.get('lfoDepth', 0) >= 0 && sp.get('lfoDepth', 0) <= 1 &&
+        sp.get('lfoRateHz', 1) >= 0.05 && sp.get('lfoRateHz', 1) <= 12 &&
+        sp.get('eqLowDb', 0) >= -12 && sp.get('eqLowDb', 0) <= 12 &&
+        sp.get('eqMidDb', 0) >= -12 && sp.get('eqMidDb', 0) <= 12 &&
+        sp.get('eqHighDb', 0) >= -12 && sp.get('eqHighDb', 0) <= 12 &&
+        sp.get('transposeSemitones', 0) >= -12 && sp.get('transposeSemitones', 0) <= 12 &&
+        sp.get('masteringProfile', 'clean') in ['clean', 'industrial-weight', 'cinema-epic', 'lofi-tape'] &&
+        sp.get('timeSignature', '4/4') in ['4/4', '3/4', '6/8', '5/4'] &&
+        sp.get('melodyEvolution', 'static') in ['static', 'call-response', 'improvised'] &&
+        sp.get('guitarTone', 'clean') in ['clean', 'crunch-rock'] &&
+        sp.get('harmonicContrast', false) is bool &&
+        sp.get('drumFills', false) is bool &&
+        sp.get('arpFollowChords', false) is bool &&
+        sp.get('bassGlide', false) is bool &&
+        sp.get('useCustomDrumPattern', false) is bool &&
+        sp.get('useCustomMelodySteps', false) is bool &&
+        sp.get('useCustomBassSteps', false) is bool;
     }
 
     function isValidSynthParams(sp) {
       return sp is map &&
-        sp.keys().hasAll([
-          'filterCutoff', 'reverbMix', 'synthPadMix', 'subDroneGain',
-          'cosmicWindGain', 'sonarPulseGain', 'arpeggioGain', 'guitarGain',
-          'acousticGuitarGain', 'pianoGain', 'violinGain', 'bassGain',
-          'fluteGain', 'drumsGain', 'rhythmStyle', 'studioFinish',
-          'arrangementStructure', 'melodyDensity', 'tempoBpm', 'progressionIndex',
-          'masterVolume', 'synthTimbre', 'arpPatternMode', 'melodySeed',
-          'mutedInstruments', 'soloedInstruments'
-        ]) &&
         sp.keys().hasOnly([
           'filterCutoff', 'reverbMix', 'synthPadMix', 'subDroneGain',
           'cosmicWindGain', 'sonarPulseGain', 'arpeggioGain', 'guitarGain',
@@ -120,7 +115,7 @@ service cloud.firestore {
           'harmonicContrast', 'drumFills', 'melodyEvolution', 'arpFollowChords',
           'bassGlide', 'guitarTone'
         ]) &&
-        sp.filterCutoff is number && sp.filterCutoff >= 120 && sp.filterCutoff <= 8000 &&
+        sp.filterCutoff >= 120 && sp.filterCutoff <= 8000 &&
         isUnitGain(sp.reverbMix) &&
         isUnitGain(sp.synthPadMix) &&
         isUnitGain(sp.subDroneGain) &&
@@ -138,20 +133,17 @@ service cloud.firestore {
         sp.studioFinish in ['clean-studio', 'deep-space', 'retro-lofi'] &&
         sp.arrangementStructure in ['crescendo', 'steady', 'epic-finale'] &&
         sp.melodyDensity in ['minimal', 'balanced', 'rich'] &&
-        sp.tempoBpm is number && sp.tempoBpm >= 40 && sp.tempoBpm <= 200 &&
+        sp.tempoBpm >= 40 && sp.tempoBpm <= 200 &&
         sp.progressionIndex is int && sp.progressionIndex >= 0 && sp.progressionIndex <= 11 &&
-        sp.masterVolume is number && sp.masterVolume >= 0.05 && sp.masterVolume <= 1 &&
+        sp.masterVolume >= 0.05 && sp.masterVolume <= 1 &&
         sp.synthTimbre in ['analog-strings', 'fm-bells', 'space-organ', 'orbital-bass', 'epic-brass', 'vocal-choir', 'electric-rhodes', 'kalimba-harp'] &&
         sp.arpPatternMode in ['ascending', 'pendulum', 'cosmic-scatter'] &&
         sp.melodySeed is int && sp.melodySeed >= 0 && sp.melodySeed <= 99999 &&
         isBoundedInstrumentList(sp.mutedInstruments) &&
         isBoundedInstrumentList(sp.soloedInstruments) &&
         (!('sectionTimeline' in sp) || isValidSectionTimeline(sp.sectionTimeline)) &&
-        (!('useCustomDrumPattern' in sp) || sp.useCustomDrumPattern is bool) &&
         (!('customDrumPattern' in sp) || isValidCustomDrumPattern(sp.customDrumPattern)) &&
-        (!('useCustomMelodySteps' in sp) || sp.useCustomMelodySteps is bool) &&
         (!('customMelodySteps' in sp) || isValidNoteStepRow(sp.customMelodySteps)) &&
-        (!('useCustomBassSteps' in sp) || sp.useCustomBassSteps is bool) &&
         (!('customBassSteps' in sp) || isValidNoteStepRow(sp.customBassSteps)) &&
         isValidExtraSynthParams(sp);
     }
@@ -174,20 +166,18 @@ service cloud.firestore {
         ]) &&
         (!('isFavorite' in data) || data.isFavorite is bool) &&
         data.id == trackId &&
-        isValidId(data.id) &&
         data.ownerId == userId &&
-        data.ownerId == request.auth.uid &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
         data.description is string && data.description.size() <= 400 &&
         data.engineLabel is string && data.engineLabel.size() >= 1 && data.engineLabel.size() <= 120 &&
-        data.durationSeconds is number && data.durationSeconds >= 4 && data.durationSeconds <= 185 &&
-        data.bpm is number && data.bpm >= 40 && data.bpm <= 200 &&
+        data.durationSeconds >= 4 && data.durationSeconds <= 185 &&
+        data.bpm >= 40 && data.bpm <= 200 &&
         data.exportMode in ['seamless-loop', 'cinematic'] &&
         data.timbre in ['analog-strings', 'fm-bells', 'space-organ', 'orbital-bass', 'epic-brass', 'vocal-choir', 'electric-rhodes', 'kalimba-harp'] &&
         data.format in ['mp3', 'flac', 'opus-webm', 'wav'] &&
         data.fileExtension is string && data.fileExtension.size() >= 2 && data.fileExtension.size() <= 16 &&
-        data.byteLength is number && data.byteLength >= 0 && data.byteLength <= 104857600 &&
-        data.savingsPercent is number && data.savingsPercent >= 0 && data.savingsPercent <= 100 &&
+        data.byteLength >= 0 && data.byteLength <= 104857600 &&
+        data.savingsPercent >= 0 && data.savingsPercent <= 100 &&
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 32 &&
         data.coverSeed is int && data.coverSeed >= 0 && data.coverSeed <= 2147483647 &&
         isValidSynthParams(data.synthParams) &&
@@ -201,9 +191,7 @@ service cloud.firestore {
           'synthParams', 'createdAt', 'updatedAt'
         ]) &&
         data.id == presetId &&
-        isValidId(data.id) &&
         data.ownerId == userId &&
-        data.ownerId == request.auth.uid &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 32 &&
         isValidSynthParams(data.synthParams) &&
