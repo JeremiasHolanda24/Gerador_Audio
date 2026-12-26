@@ -6,6 +6,7 @@ import { SoundGenerator } from "./synth/SoundGenerator";
 import { ArrangementTimeline } from "./synth/ArrangementTimeline";
 import { StepSequencer } from "./synth/StepSequencer";
 import { RhythmFinishPicker } from "./synth/RhythmFinishPicker";
+import { HarmonyMixPanel } from "./synth/HarmonyMixPanel";
 import { InstrumentMixer } from "./synth/InstrumentMixer";
 import { StudioEffects } from "./synth/StudioEffects";
 import { SavedPresets } from "./synth/SavedPresets";
@@ -129,6 +130,8 @@ export const SynthConsole = memo(function SynthConsole(
           <InstrumentMixer controller={controller} />
 
           <StudioEffects controller={controller} />
+
+          <HarmonyMixPanel controller={controller} />
 
           <SavedPresets controller={controller} />
         </div>

@@ -1,4 +1,10 @@
 import {
+  EQ_BANDS,
+  MASTERING_HIGH_Q,
+  MASTERING_LOW_FREQ,
+  getMasteringToneSettings,
+} from "./masteringTone";
+import {
   buildMelodySequence,
   CHORD_PROGRESSIONS,
   getChordForBar,
@@ -12,7 +18,6 @@ import {
   AudioExportFormat,
   ExportMode,
   GuitarTone,
-  MasteringProfileId,
   MelodyDensity,
   PreviewInstrumentId,
   RhythmStyle,
@@ -2107,21 +2112,16 @@ export function renderPureJsPcmMix(
   const eqLowDb = Math.max(-12, Math.min(12, params.eqLowDb ?? 0));
   const eqMidDb = Math.max(-12, Math.min(12, params.eqMidDb ?? 0));
   const eqHighDb = Math.max(-12, Math.min(12, params.eqHighDb ?? 0));
-  applyStereoBiquad(masterL, masterR, sampleRate, "lowshelf", 115, 0.707, eqLowDb);
-  applyStereoBiquad(masterL, masterR, sampleRate, "peaking", 1000, 0.85, eqMidDb);
-  applyStereoBiquad(masterL, masterR, sampleRate, "highshelf", 4800, 0.707, eqHighDb);
-
-  const masteringProfile: MasteringProfileId = params.masteringProfile ?? "clean";
-  if (masteringProfile === "industrial-weight") {
-    applyStereoBiquad(masterL, masterR, sampleRate, "lowshelf", 85, 0.707, 3.0);
-    applyStereoBiquad(masterL, masterR, sampleRate, "peaking", 2200, 0.9, 1.8);
-  } else if (masteringProfile === "cinema-epic") {
-    applyStereoBiquad(masterL, masterR, sampleRate, "lowshelf", 100, 0.707, 2.2);
-    applyStereoBiquad(masterL, masterR, sampleRate, "highshelf", 6500, 0.707, 2.6);
-  } else if (masteringProfile === "lofi-tape") {
-    applyStereoBiquad(masterL, masterR, sampleRate, "lowshelf", 150, 0.707, 1.8);
-    applyStereoBiquad(masterL, masterR, sampleRate, "highshelf", 4200, 0.707, -4.2);
+  const eqGains = { low: eqLowDb, mid: eqMidDb, high: eqHighDb };
+  for (const band of ["low", "mid", "high"] as const) {
+    const { type, freq, q } = EQ_BANDS[band];
+    applyStereoBiquad(masterL, masterR, sampleRate, type, freq, q, eqGains[band]);
   }
+
+  // Mesmos filtros de masterização da prévia (applyStereoBiquad ignora ganho 0)
+  const tone = getMasteringToneSettings(params.masteringProfile ?? "clean");
+  applyStereoBiquad(masterL, masterR, sampleRate, "lowshelf", MASTERING_LOW_FREQ, 0.707, tone.lowDb);
+  applyStereoBiquad(masterL, masterR, sampleRate, tone.highType, tone.highFreq, MASTERING_HIGH_Q, tone.highDb);
 
   // 7) Master Envelope + Studio Finish Tone
   const targetMaster = Math.max(0.18, params.masterVolume * 0.65);
