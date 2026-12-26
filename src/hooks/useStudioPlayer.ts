@@ -18,6 +18,7 @@ import {
   inferLegacyFormat,
   parseFiniteNumber,
 } from "../lib/trackStorage";
+import { resolveQueue, stepQueue } from "../lib/playQueue";
 import {
   ActiveThemeSource,
   GeneratedTrack,
@@ -55,9 +56,11 @@ export function useStudioPlayer(
   const [activeWaveformPeaks, setActiveWaveformPeaks] = useState<
     number[] | undefined
   >(undefined);
-  const [trackCurrentTime, setTrackCurrentTime] = useState<number>(0);
-  const [trackDuration, setTrackDuration] = useState<number>(0);
   const [remixDraft, setRemixDraft] = useState<RemixDraftSeed | null>(null);
+
+  const [playlistAutoAdvance, setPlaylistAutoAdvance] =
+    useState<boolean>(false);
+  const [playQueue, setPlayQueue] = useState<string[]>([]);
 
   const trackBuffersRef = useRef<Map<string, AudioBuffer>>(new Map());
   const waveformPeaksMapRef = useRef<Map<string, number[]>>(new Map());
@@ -70,8 +73,6 @@ export function useStudioPlayer(
   isThemePlayingRef.current = isThemePlaying;
   const volumeRef = useRef<number>(volume);
   volumeRef.current = volume;
-  const isLoopingRef = useRef<boolean>(isLooping);
-  isLoopingRef.current = isLooping;
   const crossfadeEnabledRef = useRef<boolean>(crossfadeEnabled);
   crossfadeEnabledRef.current = crossfadeEnabled;
   const loadingTrackIdRef = useRef<string | null>(loadingTrackId);
@@ -82,10 +83,29 @@ export function useStudioPlayer(
       ? tracks.find((t) => t.id === activeSource.trackId) ?? null
       : null;
 
+  const currentTrackId =
+    activeSource.kind === "track" ? activeSource.trackId : null;
+  const queue = resolveQueue(
+    playQueue,
+    tracks.map((t) => t.id),
+    currentTrackId
+  );
+  const canStepTrack = queue.length > 1;
+  // A fila contínua tem prioridade sobre a repetição da faixa.
+  const loopCurrent = isLooping && !(playlistAutoAdvance && canStepTrack);
+
+  const queueRef = useRef<string[]>(queue);
+  queueRef.current = queue;
+  const loopCurrentRef = useRef<boolean>(loopCurrent);
+  loopCurrentRef.current = loopCurrent;
+  const playlistAutoAdvanceRef = useRef<boolean>(playlistAutoAdvance);
+  playlistAutoAdvanceRef.current = playlistAutoAdvance;
+  const advanceRef = useRef<() => void>(() => undefined);
+
   useEffect(() => {
     solarisSynth.setTrackVolume(volume);
-    solarisSynth.setTrackLoop(isLooping);
-  }, [volume, isLooping]);
+    solarisSynth.setTrackLoop(loopCurrent);
+  }, [volume, loopCurrent]);
 
   useEffect(() => {
     return () => {
@@ -415,20 +435,15 @@ export function useStudioPlayer(
       solarisSynth.stop();
       setActiveSource({ kind: "track", trackId: ready.id });
       setActiveWaveformPeaks(peaks);
-      setTrackDuration(buffer.duration);
-      setTrackCurrentTime(startOffset);
 
       solarisSynth.playTrackBuffer(buffer, {
         offsetSeconds: startOffset,
-        loop: isLoopingRef.current,
+        loop: loopCurrentRef.current,
         volume: volumeRef.current,
         crossfadeSeconds: crossfadeEnabledRef.current ? 1.6 : 0,
-        onProgress: (currentSec, durationSec) => {
-          setTrackCurrentTime(currentSec);
-          setTrackDuration((prev) => (prev === durationSec ? prev : durationSec));
-        },
         onEnded: () => {
           setIsThemePlaying(false);
+          advanceRef.current();
         },
       });
 
@@ -450,6 +465,41 @@ export function useStudioPlayer(
     [clearTrackDuckTimer, ensureTrackBufferForPlay, ensureTrackAudioReady]
   );
 
+  advanceRef.current = () => {
+    const current = activeSourceRef.current;
+    if (!playlistAutoAdvanceRef.current || current.kind !== "track") return;
+    const nextId = stepQueue(queueRef.current, current.trackId, 1, false);
+    if (nextId) void playGeneratedTrack(nextId);
+  };
+
+  const stepTrack = useCallback(
+    (step: 1 | -1) => {
+      const current = activeSourceRef.current;
+      if (current.kind !== "track") return;
+      const nextId = stepQueue(queueRef.current, current.trackId, step, true);
+      if (nextId) void playGeneratedTrack(nextId);
+    },
+    [playGeneratedTrack]
+  );
+  const handlePrevTrack = useCallback(() => stepTrack(-1), [stepTrack]);
+  const handleNextTrack = useCallback(() => stepTrack(1), [stepTrack]);
+
+  const handleStartSequence = useCallback(
+    (trackIds: string[]) => {
+      if (trackIds.length === 0) return;
+      setPlayQueue(trackIds);
+      setPlaylistAutoAdvance(true);
+      // Atualiza já, pois a primeira faixa começa antes da próxima renderização
+      loopCurrentRef.current = isLooping && trackIds.length < 2;
+      void playGeneratedTrack(trackIds[0]);
+    },
+    [isLooping, playGeneratedTrack]
+  );
+
+  const handleTogglePlaylistAutoAdvance = useCallback(() => {
+    setPlaylistAutoAdvance((prev) => !prev);
+  }, []);
+
   const handleToggleThemePlay = useCallback(() => {
     if (isThemePlayingRef.current) {
       stopAllAudio();
@@ -467,7 +517,6 @@ export function useStudioPlayer(
 
   const handleSeekTrack = useCallback((seconds: number) => {
     solarisSynth.seekTrackBuffer(seconds);
-    setTrackCurrentTime(seconds);
   }, []);
 
   const handleChangeVolume = useCallback((nextVol: number) => {
@@ -731,9 +780,9 @@ export function useStudioPlayer(
     synthParams,
     activeAnalyser,
     activeWaveformPeaks,
-    trackCurrentTime,
-    trackDuration,
     remixDraft,
+    playlistAutoAdvance,
+    canStepTrack,
     loadingTrackId,
     playbackError,
     setPlaybackError,
@@ -757,5 +806,9 @@ export function useStudioPlayer(
     handleJumpToSynth,
     handleBeforeGenerate,
     handleDismissPlaybackError,
+    handlePrevTrack,
+    handleNextTrack,
+    handleStartSequence,
+    handleTogglePlaylistAutoAdvance,
   };
 }

@@ -15,9 +15,12 @@ import {
   Timestamp,
   updateDoc,
 } from "firebase/firestore";
-import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
-import { sanitizeEngineParams } from "../../src/audio/solarisSynthEngine";
-import { DEFAULT_SYNTH_PARAMS } from "../../src/data/presets";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { toFirestoreSynthParams } from "../../src/lib/cloudSynthParams";
+import {
+  DEFAULT_SYNTH_PARAMS,
+  THEME_PRESETS,
+} from "../../src/data/presets";
 
 // Os 12 ataques descritos em security_spec.md, sempre partindo de uma faixa
 // válida para que cada teste falhe só pelo motivo que descreve.
@@ -40,10 +43,8 @@ const track = (overrides: Record<string, unknown> = {}) => ({
   savingsPercent: 50,
   createdAtLabel: "Agora",
   coverSeed: 1,
-  // JSON remove campos undefined, que o Firestore não aceita
-  synthParams: JSON.parse(
-    JSON.stringify(sanitizeEngineParams(DEFAULT_SYNTH_PARAMS))
-  ),
+  // o mesmo formato que o app envia
+  synthParams: toFirestoreSynthParams(DEFAULT_SYNTH_PARAMS),
   createdAt: serverTimestamp(),
   updatedAt: serverTimestamp(),
   ...overrides,
@@ -69,6 +70,92 @@ describe("regras do Firestore", () => {
   it("aceita uma faixa válida do próprio dono", async () => {
     await assertSucceeds(setDoc(doc(db(), PATH), track()));
     await assertSucceeds(getDoc(doc(db(), PATH)));
+  });
+
+  it.each(THEME_PRESETS.map((t) => [t.id, t.synthConfig] as const))(
+    "aceita os parâmetros do tema %s",
+    async (_id, config) => {
+      const synthParams = toFirestoreSynthParams({
+        ...DEFAULT_SYNTH_PARAMS,
+        ...config,
+      });
+      await assertSucceeds(
+        setDoc(doc(db(), PATH), track({ synthParams, isFavorite: false }))
+      );
+    }
+  );
+
+  it("permite favoritar uma faixa existente", async () => {
+    await assertSucceeds(setDoc(doc(db(), PATH), track()));
+    await assertSucceeds(
+      updateDoc(doc(db(), PATH), {
+        isFavorite: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it("aceita o maior conjunto de parâmetros, ao criar e ao atualizar", async () => {
+    const all = [
+      "piano", "violin", "acousticGuitar", "guitar", "bass", "flute",
+      "drums", "pad", "sub", "wind", "sonar", "arp",
+    ] as const;
+    const beats = Array.from({ length: 16 }, (_, i) => i % 2 === 0);
+    const notes = Array.from({ length: 16 }, (_, i) => i % 8);
+    const synthParams = toFirestoreSynthParams({
+      ...DEFAULT_SYNTH_PARAMS,
+      mutedInstruments: [...all],
+      soloedInstruments: [...all],
+      sectionTimeline: {
+        A: [...all],
+        B: [...all],
+        climax: [...all],
+        bridge: [...all],
+      },
+      useCustomDrumPattern: true,
+      customDrumPattern: { kick: beats, snare: beats, hat: beats },
+      useCustomMelodySteps: true,
+      customMelodySteps: notes,
+      useCustomBassSteps: true,
+      customBassSteps: notes,
+    });
+    expect(Object.keys(synthParams)).toHaveLength(50);
+    await assertSucceeds(
+      setDoc(doc(db(), PATH), track({ synthParams, isFavorite: true }))
+    );
+    await assertSucceeds(
+      updateDoc(doc(db(), PATH), {
+        synthParams,
+        title: "Outro título",
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(db(), "users/uidA/presets/preset-1"), {
+        id: "preset-1",
+        ownerId: "uidA",
+        name: "Meu preset",
+        createdAtLabel: "Agora",
+        synthParams,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it("recusa parâmetro fora da faixa ou de outro tipo", async () => {
+    for (const bad of [{ pianoGain: "1" }, { pianoGain: 2 }, { rhythmStyle: "x" }]) {
+      const synthParams = { ...track().synthParams, ...bad };
+      await assertFails(setDoc(doc(db(), PATH), track({ synthParams })));
+    }
+  });
+
+  it("recusa padrão de bateria grande demais", async () => {
+    const synthParams = {
+      ...track().synthParams,
+      customDrumPattern: { kick: Array(64).fill(true), snare: [], hat: [] },
+    };
+    await assertFails(setDoc(doc(db(), PATH), track({ synthParams })));
   });
 
   it("1. recusa escrita sem login", async () => {
