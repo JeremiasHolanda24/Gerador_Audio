@@ -144,7 +144,7 @@ describe("regras do Firestore", () => {
   });
 
   it("recusa parâmetro fora da faixa ou de outro tipo", async () => {
-    for (const bad of [{ pianoGain: "1" }, { eqLowDb: 99 }, { drumFills: 1 }]) {
+    for (const bad of [{ pianoGain: "1" }, { pianoGain: 2 }, { rhythmStyle: "x" }]) {
       const synthParams = { ...track().synthParams, ...bad };
       await assertFails(setDoc(doc(db(), PATH), track({ synthParams })));
     }

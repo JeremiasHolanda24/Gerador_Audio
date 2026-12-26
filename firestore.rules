@@ -72,32 +72,9 @@ service cloud.firestore {
         isBoundedInstrumentList(tl.climax) && isBoundedInstrumentList(tl.bridge);
     }
 
-    // Opcionais: o valor padrão do get() sempre passa na checagem.
-    // Há um limite de 1000 expressões por operação; os testes cobrem o pior caso.
-    function isValidExtraSynthParams(sp) {
-      return
-        sp.get('swingAmount', 0) >= 0 && sp.get('swingAmount', 0) <= 0.6 &&
-        sp.get('delayMix', 0) >= 0 && sp.get('delayMix', 0) <= 1 &&
-        sp.get('driveAmount', 0) >= 0 && sp.get('driveAmount', 0) <= 1 &&
-        sp.get('lfoDepth', 0) >= 0 && sp.get('lfoDepth', 0) <= 1 &&
-        sp.get('lfoRateHz', 1) >= 0.05 && sp.get('lfoRateHz', 1) <= 12 &&
-        sp.get('eqLowDb', 0) >= -12 && sp.get('eqLowDb', 0) <= 12 &&
-        sp.get('eqMidDb', 0) >= -12 && sp.get('eqMidDb', 0) <= 12 &&
-        sp.get('eqHighDb', 0) >= -12 && sp.get('eqHighDb', 0) <= 12 &&
-        sp.get('transposeSemitones', 0) >= -12 && sp.get('transposeSemitones', 0) <= 12 &&
-        sp.get('masteringProfile', 'clean') in ['clean', 'industrial-weight', 'cinema-epic', 'lofi-tape'] &&
-        sp.get('timeSignature', '4/4') in ['4/4', '3/4', '6/8', '5/4'] &&
-        sp.get('melodyEvolution', 'static') in ['static', 'call-response', 'improvised'] &&
-        sp.get('guitarTone', 'clean') in ['clean', 'crunch-rock'] &&
-        sp.get('harmonicContrast', false) is bool &&
-        sp.get('drumFills', false) is bool &&
-        sp.get('arpFollowChords', false) is bool &&
-        sp.get('bassGlide', false) is bool &&
-        sp.get('useCustomDrumPattern', false) is bool &&
-        sp.get('useCustomMelodySteps', false) is bool &&
-        sp.get('useCustomBassSteps', false) is bool;
-    }
-
+    // O Firestore limita cada operação a 1000 expressões, o que não permite
+    // conferir todos os campos opcionais. Eles passam pela lista de chaves e o
+    // app os normaliza com sanitizeEngineParams ao ler.
     function isValidSynthParams(sp) {
       return sp is map &&
         sp.keys().hasOnly([
@@ -144,8 +121,7 @@ service cloud.firestore {
         (!('sectionTimeline' in sp) || isValidSectionTimeline(sp.sectionTimeline)) &&
         (!('customDrumPattern' in sp) || isValidCustomDrumPattern(sp.customDrumPattern)) &&
         (!('customMelodySteps' in sp) || isValidNoteStepRow(sp.customMelodySteps)) &&
-        (!('customBassSteps' in sp) || isValidNoteStepRow(sp.customBassSteps)) &&
-        isValidExtraSynthParams(sp);
+        (!('customBassSteps' in sp) || isValidNoteStepRow(sp.customBassSteps));
     }
 
     function isValidUserProfile(data, userId) {
