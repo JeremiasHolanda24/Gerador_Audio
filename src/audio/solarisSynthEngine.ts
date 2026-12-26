@@ -1,4 +1,10 @@
 import {
+  EQ_BANDS,
+  MASTERING_HIGH_Q,
+  MASTERING_LOW_FREQ,
+  getMasteringToneSettings,
+} from "./masteringTone";
+import {
   buildMelodySequence,
   CHORD_PROGRESSIONS,
   clampTransposeSemitones,
@@ -2011,24 +2017,6 @@ function applyStudioFinishSettings(
   }
 }
 
-function getMasteringToneSettings(profile: MasteringProfileId): {
-  lowDb: number;
-  highDb: number;
-  highFreq: number;
-  highType: BiquadFilterType;
-} {
-  if (profile === "industrial-weight") {
-    return { lowDb: 3.0, highDb: 1.8, highFreq: 2200, highType: "peaking" };
-  }
-  if (profile === "cinema-epic") {
-    return { lowDb: 2.2, highDb: 2.6, highFreq: 6500, highType: "highshelf" };
-  }
-  if (profile === "lofi-tape") {
-    return { lowDb: 1.8, highDb: -4.2, highFreq: 4200, highType: "highshelf" };
-  }
-  return { lowDb: 0, highDb: 0, highFreq: 6500, highType: "highshelf" };
-}
-
 function configureEqAndMasteringChain(
   ctx: BaseAudioContext,
   params: SynthParams,
@@ -2042,31 +2030,31 @@ function configureEqAndMasteringChain(
   masterHigh: BiquadFilterNode;
 } {
   const eqLow = ctx.createBiquadFilter();
-  eqLow.type = "lowshelf";
-  eqLow.frequency.value = 115;
+  eqLow.type = EQ_BANDS.low.type;
+  eqLow.frequency.value = EQ_BANDS.low.freq;
   eqLow.gain.value = params.eqLowDb ?? 0;
 
   const eqMid = ctx.createBiquadFilter();
-  eqMid.type = "peaking";
-  eqMid.frequency.value = 1000;
-  eqMid.Q.value = 0.85;
+  eqMid.type = EQ_BANDS.mid.type;
+  eqMid.frequency.value = EQ_BANDS.mid.freq;
+  eqMid.Q.value = EQ_BANDS.mid.q;
   eqMid.gain.value = params.eqMidDb ?? 0;
 
   const eqHigh = ctx.createBiquadFilter();
-  eqHigh.type = "highshelf";
-  eqHigh.frequency.value = 4800;
+  eqHigh.type = EQ_BANDS.high.type;
+  eqHigh.frequency.value = EQ_BANDS.high.freq;
   eqHigh.gain.value = params.eqHighDb ?? 0;
 
   const tone = getMasteringToneSettings(params.masteringProfile ?? "clean");
   const masterLow = ctx.createBiquadFilter();
   masterLow.type = "lowshelf";
-  masterLow.frequency.value = 95;
+  masterLow.frequency.value = MASTERING_LOW_FREQ;
   masterLow.gain.value = tone.lowDb;
 
   const masterHigh = ctx.createBiquadFilter();
   masterHigh.type = tone.highType;
   masterHigh.frequency.value = tone.highFreq;
-  masterHigh.Q.value = 0.9;
+  masterHigh.Q.value = MASTERING_HIGH_Q;
   masterHigh.gain.value = tone.highDb;
 
   input
