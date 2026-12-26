@@ -16,8 +16,11 @@ import {
   updateDoc,
 } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
-import { sanitizeEngineParams } from "../../src/audio/solarisSynthEngine";
-import { DEFAULT_SYNTH_PARAMS } from "../../src/data/presets";
+import { toFirestoreSynthParams } from "../../src/lib/cloudSynthParams";
+import {
+  DEFAULT_SYNTH_PARAMS,
+  THEME_PRESETS,
+} from "../../src/data/presets";
 
 // Os 12 ataques descritos em security_spec.md, sempre partindo de uma faixa
 // válida para que cada teste falhe só pelo motivo que descreve.
@@ -40,10 +43,8 @@ const track = (overrides: Record<string, unknown> = {}) => ({
   savingsPercent: 50,
   createdAtLabel: "Agora",
   coverSeed: 1,
-  // JSON remove campos undefined, que o Firestore não aceita
-  synthParams: JSON.parse(
-    JSON.stringify(sanitizeEngineParams(DEFAULT_SYNTH_PARAMS))
-  ),
+  // o mesmo formato que o app envia
+  synthParams: toFirestoreSynthParams(DEFAULT_SYNTH_PARAMS),
   createdAt: serverTimestamp(),
   updatedAt: serverTimestamp(),
   ...overrides,
@@ -69,6 +70,37 @@ describe("regras do Firestore", () => {
   it("aceita uma faixa válida do próprio dono", async () => {
     await assertSucceeds(setDoc(doc(db(), PATH), track()));
     await assertSucceeds(getDoc(doc(db(), PATH)));
+  });
+
+  it.each(THEME_PRESETS.map((t) => [t.id, t.synthConfig] as const))(
+    "aceita os parâmetros do tema %s",
+    async (_id, config) => {
+      const synthParams = toFirestoreSynthParams({
+        ...DEFAULT_SYNTH_PARAMS,
+        ...config,
+      });
+      await assertSucceeds(
+        setDoc(doc(db(), PATH), track({ synthParams, isFavorite: false }))
+      );
+    }
+  );
+
+  it("permite favoritar uma faixa existente", async () => {
+    await assertSucceeds(setDoc(doc(db(), PATH), track()));
+    await assertSucceeds(
+      updateDoc(doc(db(), PATH), {
+        isFavorite: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it("recusa conteúdo inválido no padrão de bateria", async () => {
+    const synthParams = {
+      ...track().synthParams,
+      customDrumPattern: { kick: ["x"], snare: [], hat: [] },
+    };
+    await assertFails(setDoc(doc(db(), PATH), track({ synthParams })));
   });
 
   it("1. recusa escrita sem login", async () => {

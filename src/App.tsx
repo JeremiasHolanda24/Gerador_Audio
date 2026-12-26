@@ -22,6 +22,8 @@ export default function App() {
   const {
     user,
     authReady,
+    handleToggleFavorite,
+    handleRenameTrack,
     isSyncingCloud,
     cloudSyncError,
     handleDismissCloudError,
@@ -40,8 +42,12 @@ export default function App() {
     synthParams,
     activeAnalyser,
     activeWaveformPeaks,
-    trackCurrentTime,
-    trackDuration,
+    playlistAutoAdvance,
+    canStepTrack,
+    handlePrevTrack,
+    handleNextTrack,
+    handleStartSequence,
+    handleTogglePlaylistAutoAdvance,
     remixDraft,
     loadingTrackId,
     playbackError,
@@ -134,6 +140,10 @@ export default function App() {
           onDownloadMidi={handleDownloadMidi}
           onDownloadStems={handleDownloadStems}
           onDeleteTrack={handleDeleteTrack}
+          playlistAutoAdvance={playlistAutoAdvance}
+          onToggleFavorite={handleToggleFavorite}
+          onRenameTrack={handleRenameTrack}
+          onStartSequence={handleStartSequence}
         />
       </main>
 
@@ -158,8 +168,11 @@ export default function App() {
         crossfadeEnabled={crossfadeEnabled}
         onToggleCrossfade={handleToggleCrossfade}
         waveformPeaks={activeWaveformPeaks}
-        trackCurrentTime={trackCurrentTime}
-        trackDuration={trackDuration}
+        playlistAutoAdvance={playlistAutoAdvance}
+        onTogglePlaylistAutoAdvance={handleTogglePlaylistAutoAdvance}
+        canStepTrack={canStepTrack}
+        onPrevTrack={handlePrevTrack}
+        onNextTrack={handleNextTrack}
         onSeekTrack={handleSeekTrack}
       />
     </div>

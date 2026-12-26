@@ -228,6 +228,50 @@ export function useCloudLibrary({
     []
   );
 
+  /** Favoritar e renomear: aplica localmente e replica na nuvem. */
+  const updateTrackMetadata = useCallback(
+    (trackId: string, patch: { title?: string; isFavorite?: boolean }) => {
+      const target = tracksRef.current.find((t) => t.id === trackId);
+      if (!target) return;
+      setTracks((prev) =>
+        prev.map((item) =>
+          item.id === trackId ? { ...item, ...patch } : item
+        )
+      );
+
+      const signedUser = userRef.current;
+      if (!signedUser?.emailVerified) return;
+      void loadCloud()
+        .then((cloud) =>
+          cloud.updateCloudTrackMetadata(signedUser.uid, target, patch)
+        )
+        .catch(() => {
+          setCloudSyncError(
+            "Alteração salva no navegador, mas houve erro ao sincronizar na nuvem."
+          );
+        });
+    },
+    [setTracks, tracksRef]
+  );
+
+  const handleToggleFavorite = useCallback(
+    (trackId: string) => {
+      const target = tracksRef.current.find((t) => t.id === trackId);
+      if (target) {
+        updateTrackMetadata(trackId, { isFavorite: !target.isFavorite });
+      }
+    },
+    [tracksRef, updateTrackMetadata]
+  );
+
+  const handleRenameTrack = useCallback(
+    (trackId: string, nextTitle: string) => {
+      const title = nextTitle.trim().slice(0, 80);
+      if (title) updateTrackMetadata(trackId, { title });
+    },
+    [updateTrackMetadata]
+  );
+
   const deleteTrackFromCloud = useCallback(async (trackId: string) => {
     const signedUser = userRef.current;
     if (!signedUser?.emailVerified) return;
@@ -254,6 +298,8 @@ export function useCloudLibrary({
     handleDeleteCustomPreset,
     saveTrackToCloud,
     deleteTrackFromCloud,
+    handleToggleFavorite,
+    handleRenameTrack,
   };
 }
 
