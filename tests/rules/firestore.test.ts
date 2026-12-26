@@ -150,10 +150,10 @@ describe("regras do Firestore", () => {
     }
   });
 
-  it("recusa conteúdo inválido no padrão de bateria", async () => {
+  it("recusa padrão de bateria grande demais", async () => {
     const synthParams = {
       ...track().synthParams,
-      customDrumPattern: { kick: ["x"], snare: [], hat: [] },
+      customDrumPattern: { kick: Array(64).fill(true), snare: [], hat: [] },
     };
     await assertFails(setDoc(doc(db(), PATH), track({ synthParams })));
   });

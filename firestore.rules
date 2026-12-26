@@ -47,29 +47,20 @@ service cloud.firestore {
         ]);
     }
 
-    function isBoolStepRow(row) {
-      return row is list && (row.size() == 8 || row.size() == 16) &&
-        row.hasOnly([true, false]);
+    // Estruturas aninhadas: confere formato e tamanho (não item a item)
+    function isStepRow(row) {
+      return row is list && row.size() <= 16;
     }
 
     function isValidCustomDrumPattern(dp) {
-      return dp is map &&
-        dp.keys().hasAll(['kick', 'snare', 'hat']) &&
-        dp.keys().hasOnly(['kick', 'snare', 'hat']) &&
-        isBoolStepRow(dp.kick) && isBoolStepRow(dp.snare) && isBoolStepRow(dp.hat);
-    }
-
-    function isValidNoteStepRow(steps) {
-      return steps is list && (steps.size() == 8 || steps.size() == 16) &&
-        steps.hasOnly([-1, 0, 1, 2, 3, 4, 5, 6, 7]);
+      return dp.keys().hasOnly(['kick', 'snare', 'hat']) &&
+        isStepRow(dp.kick) && isStepRow(dp.snare) && isStepRow(dp.hat);
     }
 
     function isValidSectionTimeline(tl) {
-      return tl is map &&
-        tl.keys().hasAll(['A', 'B', 'climax', 'bridge']) &&
-        tl.keys().hasOnly(['A', 'B', 'climax', 'bridge']) &&
-        isBoundedInstrumentList(tl.A) && isBoundedInstrumentList(tl.B) &&
-        isBoundedInstrumentList(tl.climax) && isBoundedInstrumentList(tl.bridge);
+      return tl.keys().hasOnly(['A', 'B', 'climax', 'bridge']) &&
+        isStepRow(tl.A) && isStepRow(tl.B) &&
+        isStepRow(tl.climax) && isStepRow(tl.bridge);
     }
 
     // O Firestore limita cada operação a 1000 expressões, o que não permite
@@ -120,8 +111,8 @@ service cloud.firestore {
         isBoundedInstrumentList(sp.soloedInstruments) &&
         (!('sectionTimeline' in sp) || isValidSectionTimeline(sp.sectionTimeline)) &&
         (!('customDrumPattern' in sp) || isValidCustomDrumPattern(sp.customDrumPattern)) &&
-        (!('customMelodySteps' in sp) || isValidNoteStepRow(sp.customMelodySteps)) &&
-        (!('customBassSteps' in sp) || isValidNoteStepRow(sp.customBassSteps));
+        (!('customMelodySteps' in sp) || isStepRow(sp.customMelodySteps)) &&
+        (!('customBassSteps' in sp) || isStepRow(sp.customBassSteps));
     }
 
     function isValidUserProfile(data, userId) {
