@@ -2,17 +2,41 @@ export type SynthTimbreId =
   | "analog-strings"
   | "fm-bells"
   | "space-organ"
-  | "orbital-bass";
+  | "orbital-bass"
+  | "epic-brass"
+  | "vocal-choir"
+  | "electric-rhodes"
+  | "kalimba-harp";
 
 export type ArpPatternMode = "ascending" | "pendulum" | "cosmic-scatter";
+
+export type GuitarTone = "clean" | "crunch-rock";
 
 export type ExportMode = "seamless-loop" | "cinematic";
 
 export type AudioExportFormat = "mp3" | "flac" | "opus-webm" | "wav";
 
-export type RhythmStyle = "rock" | "electronic" | "lofi" | "orchestral";
+export type RhythmStyle =
+  | "rock"
+  | "electronic"
+  | "lofi"
+  | "orchestral"
+  | "bossa"
+  | "reggae"
+  | "trap"
+  | "ambient";
+
+export type TimeSignatureId = "4/4" | "3/4" | "6/8" | "5/4";
+
+export type MelodyEvolutionMode = "static" | "call-response" | "improvised";
 
 export type StudioFinish = "clean-studio" | "deep-space" | "retro-lofi";
+
+export type MasteringProfileId =
+  | "clean"
+  | "industrial-weight"
+  | "cinema-epic"
+  | "lofi-tape";
 
 export type ArrangementStructure = "crescendo" | "steady" | "epic-finale";
 
@@ -84,6 +108,18 @@ export interface SynthParams {
   driveAmount?: number;
   lfoDepth?: number;
   lfoRateHz?: number;
+  eqLowDb?: number;
+  eqMidDb?: number;
+  eqHighDb?: number;
+  masteringProfile?: MasteringProfileId;
+  transposeSemitones?: number;
+  timeSignature?: TimeSignatureId;
+  harmonicContrast?: boolean;
+  drumFills?: boolean;
+  melodyEvolution?: MelodyEvolutionMode;
+  arpFollowChords?: boolean;
+  bassGlide?: boolean;
+  guitarTone?: GuitarTone;
 }
 
 export interface CustomSynthPreset {
@@ -125,6 +161,7 @@ export interface GeneratedTrack {
   coverSeed?: number;
   syncedInCloud?: boolean;
   ownerId?: string;
+  isFavorite?: boolean;
   createdAt: string;
 }
 

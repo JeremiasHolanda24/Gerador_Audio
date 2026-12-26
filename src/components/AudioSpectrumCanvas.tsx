@@ -83,44 +83,59 @@ export const AudioSpectrumCanvas = memo(function AudioSpectrumCanvas({
       const barCount = 44;
       const gap = 3;
       const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
+      const binScale = (dataArray.length * 0.65) / barCount;
+      const usableHeight = targetHeight - 6;
 
-      for (let i = 0; i < barCount; i++) {
-        const binIndex = Math.min(
-          dataArray.length - 1,
-          Math.floor((i / barCount) * (dataArray.length * 0.65))
-        );
-        const rawValue = dataArray[binIndex] / 255;
-        const idleFloor = isPlaying
-          ? 0.08
-          : 0.06 + Math.sin(i * 0.35) * 0.025;
-        const norm = Math.max(idleFloor, rawValue);
-        const barH = Math.max(2, norm * (targetHeight - 6));
-
-        const x = i * (barWidth + gap);
-        const y = targetHeight - barH - 2;
-
-        if (isPlaying) {
-          ctx.fillStyle =
-            i < 16
-              ? amberGrad ?? "#F59E0B"
-              : skyGrad ?? "#38BDF8";
-        } else {
-          ctx.fillStyle = "rgba(148, 163, 184, 0.25)";
+      if (isPlaying) {
+        ctx.fillStyle = amberGrad ?? "#F59E0B";
+        for (let i = 0; i < 16; i++) {
+          const binIndex = Math.min(dataArray.length - 1, Math.floor(i * binScale));
+          const norm = Math.max(0.08, dataArray[binIndex] / 255);
+          const barH = Math.max(2, norm * usableHeight);
+          ctx.fillRect(i * (barWidth + gap), targetHeight - barH - 2, barWidth, barH);
         }
 
-        ctx.fillRect(x, y, barWidth, barH);
+        ctx.fillStyle = skyGrad ?? "#38BDF8";
+        for (let i = 16; i < barCount; i++) {
+          const binIndex = Math.min(dataArray.length - 1, Math.floor(i * binScale));
+          const norm = Math.max(0.08, dataArray[binIndex] / 255);
+          const barH = Math.max(2, norm * usableHeight);
+          ctx.fillRect(i * (barWidth + gap), targetHeight - barH - 2, barWidth, barH);
+        }
+      } else {
+        ctx.fillStyle = "rgba(148, 163, 184, 0.25)";
+        for (let i = 0; i < barCount; i++) {
+          const norm = 0.06 + Math.sin(i * 0.35) * 0.025;
+          const barH = Math.max(2, norm * usableHeight);
+          ctx.fillRect(i * (barWidth + gap), targetHeight - barH - 2, barWidth, barH);
+        }
       }
 
       ctx.restore();
 
-      if (isPlaying && !prefersReducedMotion) {
+      if (isPlaying && !prefersReducedMotion && !document.hidden) {
+        rafId = window.requestAnimationFrame(draw);
+      } else {
+        rafId = 0;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (isPlaying && !prefersReducedMotion && !rafId) {
         rafId = window.requestAnimationFrame(draw);
       }
     };
 
+    document.addEventListener("visibilitychange", handleVisibility);
     draw();
 
     return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
       observer?.disconnect();
       if (rafId) {
         window.cancelAnimationFrame(rafId);

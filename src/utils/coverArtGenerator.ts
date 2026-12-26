@@ -81,6 +81,70 @@ const TIMBRE_PALETTES: Record<SynthTimbreId, CoverPalette[]> = {
       highlight: "#FFEDD5",
     },
   ],
+  "epic-brass": [
+    {
+      bgStart: "#180D0A",
+      bgEnd: "#2E1510",
+      primary: "#F59E0B",
+      secondary: "#EF4444",
+      highlight: "#FDE68A",
+    },
+    {
+      bgStart: "#14101C",
+      bgEnd: "#2A1B14",
+      primary: "#D97706",
+      secondary: "#FB7185",
+      highlight: "#FEF3C7",
+    },
+  ],
+  "vocal-choir": [
+    {
+      bgStart: "#120F24",
+      bgEnd: "#231942",
+      primary: "#C084FC",
+      secondary: "#F472B6",
+      highlight: "#F3E8FF",
+    },
+    {
+      bgStart: "#0E1526",
+      bgEnd: "#1E1B38",
+      primary: "#E879F9",
+      secondary: "#38BDF8",
+      highlight: "#FAE8FF",
+    },
+  ],
+  "electric-rhodes": [
+    {
+      bgStart: "#17120D",
+      bgEnd: "#2A1F18",
+      primary: "#FBBF24",
+      secondary: "#FB923C",
+      highlight: "#FEF3C7",
+    },
+    {
+      bgStart: "#121622",
+      bgEnd: "#261E19",
+      primary: "#F59E0B",
+      secondary: "#2DD4BF",
+      highlight: "#FDE68A",
+    },
+  ],
+  "kalimba-harp": [
+    {
+      bgStart: "#0A1715",
+      bgEnd: "#132924",
+      primary: "#2DD4BF",
+      secondary: "#A3E635",
+      highlight: "#CCFBF1",
+    },
+    {
+      bgStart: "#0D161E",
+      bgEnd: "#192A22",
+      primary: "#34D399",
+      secondary: "#FBBF24",
+      highlight: "#D1FAE5",
+    },
+  ],
 };
 
 export function hashStringSeed(input: string): number {

@@ -55,6 +55,9 @@ export const WaveformScrubber = memo(function WaveformScrubber({
     return () => window.removeEventListener("resize", updateSize);
   }, []);
 
+  const prevBarsRef = useRef(bars);
+  const lastPaintKeyRef = useRef<string>("");
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -64,8 +67,22 @@ export const WaveformScrubber = memo(function WaveformScrubber({
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const targetW = Math.max(120, widthPx);
     const targetH = height;
+    const playheadPixel = Math.max(1, Math.min(targetW - 1, Math.round(progressRatio * targetW)));
+    const hoverPixel =
+      hoverRatio !== null
+        ? Math.max(1, Math.min(targetW - 1, Math.round(hoverRatio * targetW)))
+        : -1;
+    const paintKey = `${targetW}:${targetH}:${dpr}:${playheadPixel}:${hoverPixel}`;
+    const sizeChanged =
+      canvas.width !== targetW * dpr || canvas.height !== targetH * dpr;
 
-    if (canvas.width !== targetW * dpr || canvas.height !== targetH * dpr) {
+    if (!sizeChanged && lastPaintKeyRef.current === paintKey && bars === prevBarsRef.current) {
+      return;
+    }
+    prevBarsRef.current = bars;
+    lastPaintKeyRef.current = paintKey;
+
+    if (sizeChanged) {
       canvas.width = targetW * dpr;
       canvas.height = targetH * dpr;
     }
@@ -77,46 +94,50 @@ export const WaveformScrubber = memo(function WaveformScrubber({
     const count = bars.length;
     const slotW = targetW / count;
     const barW = Math.max(1.5, Math.min(4.5, slotW * 0.66));
+    const radius = Math.min(2, barW * 0.5);
     const maxBarH = targetH - 6;
+    const canRoundRect = typeof ctx.roundRect === "function";
 
-    for (let i = 0; i < count; i++) {
-      const ratioAtBar = (i + 0.5) / count;
-      const amp = Math.max(0.1, Math.min(1, bars[i]));
-      const barH = Math.max(4, amp * maxBarH);
-      const x = i * slotW + (slotW - barW) * 0.5;
-      const y = (targetH - barH) * 0.5;
-
-      const isPlayed = ratioAtBar <= progressRatio;
-      const isHoveredAhead =
-        hoverRatio !== null &&
-        ratioAtBar > progressRatio &&
-        ratioAtBar <= hoverRatio;
-
-      if (isPlayed) {
-        ctx.fillStyle = "#F59E0B";
-      } else if (isHoveredAhead) {
-        ctx.fillStyle = "#38BDF8";
-      } else {
-        ctx.fillStyle = "rgba(148, 163, 184, 0.34)";
-      }
-
+    const drawBarsForBucket = (bucket: 0 | 1 | 2, color: string) => {
+      ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.roundRect(x, y, barW, barH, Math.min(2, barW * 0.5));
+      for (let i = 0; i < count; i++) {
+        const ratioAtBar = (i + 0.5) / count;
+        const isPlayed = ratioAtBar <= progressRatio;
+        const isHoveredAhead =
+          !isPlayed &&
+          hoverRatio !== null &&
+          ratioAtBar > progressRatio &&
+          ratioAtBar <= hoverRatio;
+        const barBucket = isPlayed ? 0 : isHoveredAhead ? 1 : 2;
+        if (barBucket !== bucket) continue;
+
+        const amp = Math.max(0.1, Math.min(1, bars[i]));
+        const barH = Math.max(4, amp * maxBarH);
+        const x = i * slotW + (slotW - barW) * 0.5;
+        const y = (targetH - barH) * 0.5;
+        if (canRoundRect) {
+          ctx.roundRect(x, y, barW, barH, radius);
+        } else {
+          ctx.rect(x, y, barW, barH);
+        }
+      }
       ctx.fill();
+    };
+
+    drawBarsForBucket(0, "#F59E0B");
+    if (hoverRatio !== null) {
+      drawBarsForBucket(1, "#38BDF8");
     }
+    drawBarsForBucket(2, "rgba(148, 163, 184, 0.34)");
 
     // Crisp playhead marker
-    const playheadX = Math.max(
-      1,
-      Math.min(targetW - 1, progressRatio * targetW)
-    );
     ctx.fillStyle = "#FBBF24";
-    ctx.fillRect(playheadX - 1, 2, 2, targetH - 4);
+    ctx.fillRect(playheadPixel - 1, 2, 2, targetH - 4);
 
-    if (hoverRatio !== null) {
-      const hoverX = Math.max(1, Math.min(targetW - 1, hoverRatio * targetW));
+    if (hoverPixel >= 0) {
       ctx.fillStyle = "rgba(56, 189, 248, 0.7)";
-      ctx.fillRect(hoverX - 0.5, 4, 1, targetH - 8);
+      ctx.fillRect(hoverPixel - 0.5, 4, 1, targetH - 8);
     }
 
     ctx.restore();

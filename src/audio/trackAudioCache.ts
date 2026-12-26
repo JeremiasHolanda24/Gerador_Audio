@@ -2,6 +2,7 @@ import { AudioExportFormat } from "../types/solaris";
 
 const DB_NAME = "studio_audio_cache_v1";
 const STORE_NAME = "tracks";
+const MAX_CACHED_TRACKS = 16;
 
 export interface CachedTrackAudioRecord {
   id: string;
@@ -16,17 +17,33 @@ export interface CachedTrackAudioRecord {
   updatedAt: number;
 }
 
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openCacheDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") {
     return Promise.resolve(null);
   }
+  if (cachedDbPromise) {
+    return cachedDbPromise;
+  }
 
-  return new Promise((resolve) => {
+  cachedDbPromise = new Promise((resolve) => {
     let settled = false;
     const finish = (db: IDBDatabase | null) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      if (!db) {
+        cachedDbPromise = null;
+      } else {
+        db.onversionchange = () => {
+          db.close();
+          cachedDbPromise = null;
+        };
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+      }
       resolve(db);
     };
     const timer = window.setTimeout(() => finish(null), 1500);
@@ -46,6 +63,29 @@ function openCacheDb(): Promise<IDBDatabase | null> {
       finish(null);
     }
   });
+
+  return cachedDbPromise;
+}
+
+function pruneOldCacheRecords(db: IDBDatabase, keepId: string): void {
+  try {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    const req = store.getAll();
+    req.onsuccess = () => {
+      const items = (req.result as CachedTrackAudioRecord[] | undefined) ?? [];
+      if (items.length <= MAX_CACHED_TRACKS) return;
+      items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      for (let i = MAX_CACHED_TRACKS; i < items.length; i++) {
+        const victim = items[i];
+        if (victim && victim.id !== keepId) {
+          store.delete(victim.id);
+        }
+      }
+    };
+  } catch {
+    // ignore background prune errors
+  }
 }
 
 export async function getCachedTrackAudio(
@@ -100,7 +140,10 @@ export async function putCachedTrackAudio(
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
       store.put(record);
-      tx.oncomplete = () => finish(true);
+      tx.oncomplete = () => {
+        pruneOldCacheRecords(db, record.id);
+        finish(true);
+      };
       tx.onerror = () => finish(false);
       tx.onabort = () => finish(false);
     } catch {

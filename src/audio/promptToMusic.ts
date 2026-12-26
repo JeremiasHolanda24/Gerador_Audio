@@ -1,10 +1,14 @@
 import {
   ArrangementStructure,
+  GuitarTone,
+  MasteringProfileId,
   MelodyDensity,
+  MelodyEvolutionMode,
   RhythmStyle,
   StudioFinish,
   SynthParams,
   SynthTimbreId,
+  TimeSignatureId,
 } from "../types/solaris";
 
 export interface PromptInterpretation {
@@ -166,7 +170,6 @@ export function interpretMusicPrompt(
     "metalic",
     "sino",
     "cristal",
-    "aço",
     "aco",
     "ferro",
     "robot",
@@ -211,8 +214,90 @@ export function interpretMusicPrompt(
     "trilha",
   ]);
   const isHeavyRock =
-    hasAny(text, ["rock", "pesad", "guitarra", "punk", "hard"]) ||
+    hasAny(text, ["rock", "pesad", "guitarra", "punk", "hard", "riff"]) ||
     /\bmetal\b/.test(text);
+  const isDanzigHardRock = hasAny(text, [
+    "danzig",
+    "mother",
+    "hard rock",
+    "heavy rock",
+    "guitarra pesada",
+    "crunch",
+    "overdrive",
+  ]);
+  const isBossa = hasAny(text, [
+    "bossa",
+    "samba",
+    "mpb",
+    "brasileir",
+    "carioca",
+    "praia",
+    "tropical",
+  ]);
+  const isReggae = hasAny(text, [
+    "reggae",
+    "dub",
+    "ska",
+    "jamaic",
+    "one drop",
+    "one-drop",
+    "roots",
+  ]);
+  const isTrap = hasAny(text, [
+    "trap",
+    "808",
+    "hip hop",
+    "hip-hop",
+    "hiphop",
+    "drill",
+    "rap",
+  ]);
+  const isAmbientPerc = hasAny(text, [
+    "percussao ambiente",
+    "escova",
+    "etere",
+    "zen",
+    "medit",
+    "espacial calmo",
+  ]);
+  const wantsBrass = hasAny(text, [
+    "metais",
+    "trompa",
+    "trompete",
+    "fanfarra",
+    "brass",
+    "heroic",
+    "glorios",
+  ]);
+  const wantsChoir = hasAny(text, [
+    "coro",
+    "coral",
+    "vozes",
+    "choir",
+    "catedral",
+    "sacr",
+    "angelic",
+    "celestial",
+  ]);
+  const wantsRhodes = hasAny(text, [
+    "rhodes",
+    "piano eletrico",
+    "neo soul",
+    "neo-soul",
+    "jazz",
+    "soul",
+    "vintage",
+  ]);
+  const wantsHarpKalimba = hasAny(text, [
+    "harpa",
+    "kalimba",
+    "celta",
+    "medieval",
+    "magica",
+    "encantad",
+    "floresta",
+    "folclor",
+  ]);
   const isSpacey = hasAny(text, [
     "espac",
     "cosmic",
@@ -298,6 +383,7 @@ export function interpretMusicPrompt(
     "jazz",
     "funk",
     "sincop",
+    "bossa",
   ]);
   const wantsStraight = hasAny(text, [
     "reto",
@@ -342,6 +428,18 @@ export function interpretMusicPrompt(
   let driveAmount = 0;
   let lfoDepth = 0.28;
   let lfoRateHz = 0.15;
+  let eqLowDb = 0;
+  let eqMidDb = 0;
+  let eqHighDb = 0;
+  let masteringProfile: MasteringProfileId = "clean";
+  let timeSignature: TimeSignatureId = "4/4";
+  let transposeSemitones = 0;
+  let harmonicContrast = false;
+  let drumFills = true;
+  let melodyEvolution: MelodyEvolutionMode = "call-response";
+  let arpFollowChords = false;
+  let bassGlide = false;
+  let guitarTone: GuitarTone = "clean";
   let recommendedMode: "seamless-loop" | "cinematic" = "seamless-loop";
 
   const summary: string[] = [];
@@ -366,7 +464,7 @@ export function interpretMusicPrompt(
     tempoBpm = 58;
     filterCutoff = 880;
     reverbMix = 0.78;
-    drumsGain = 0.14;
+    drumsGain = isAmbientPerc ? 0.28 : 0.14;
     guitarGain = 0.14;
     acousticGuitarGain = 0.68;
     pianoGain = 0.7;
@@ -374,7 +472,7 @@ export function interpretMusicPrompt(
     fluteGain = 0.62;
     bassGain = 0.38;
     cosmicWindGain = 0.52;
-    rhythmStyle = isLofi ? "lofi" : "orchestral";
+    rhythmStyle = isLofi ? "lofi" : isAmbientPerc ? "ambient" : "orchestral";
     studioFinish = isLofi ? "retro-lofi" : "deep-space";
     melodyDensity = "minimal";
     arpPatternMode = "cosmic-scatter";
@@ -392,6 +490,7 @@ export function interpretMusicPrompt(
     bassGain = 0.66;
     arpeggioGain = 0.66;
     arpPatternMode = "ascending";
+    arpFollowChords = true;
     recommendedMode = "cinematic";
     summary.push("Clima animado e brilhante");
   }
@@ -430,15 +529,69 @@ export function interpretMusicPrompt(
     summary.push("Ritmo Lo-Fi em Dó Menor com textura retrô");
   }
 
-  if (isOrchestral && !isHeavyRock && !isElectronic) {
+  if (isBossa) {
+    rhythmStyle = "bossa";
+    synthTimbre = wantsRhodes || !isMetallic ? "electric-rhodes" : synthTimbre;
+    progressionIndex = 1; // Fmaj9 caloroso
+    tempoBpm = Math.max(72, Math.min(92, tempoBpm || 82));
+    acousticGuitarGain = Math.max(acousticGuitarGain, 0.78);
+    pianoGain = Math.max(pianoGain, 0.64);
+    fluteGain = Math.max(fluteGain, 0.56);
+    bassGain = Math.max(bassGain, 0.62);
+    drumsGain = Math.max(drumsGain, 0.54);
+    guitarGain = Math.min(guitarGain, 0.25);
+    swingAmount = Math.max(swingAmount, 0.2);
+    arpFollowChords = true;
+    studioFinish = "clean-studio";
+    summary.push("Groove Bossa Nova com violão, flauta e Rhodes");
+  }
+
+  if (isReggae) {
+    rhythmStyle = "reggae";
+    synthTimbre = "space-organ";
+    progressionIndex = 0; // Am9
+    tempoBpm = Math.max(66, Math.min(84, tempoBpm || 74));
+    bassGain = Math.max(bassGain, 0.82);
+    guitarGain = Math.max(guitarGain, 0.62);
+    drumsGain = Math.max(drumsGain, 0.64);
+    subDroneGain = Math.max(subDroneGain, 0.68);
+    delayMix = Math.max(delayMix, 0.64);
+    bassGlide = true;
+    summary.push("Groove Reggae / Dub com one-drop e grave deslizante");
+  }
+
+  if (isTrap) {
+    rhythmStyle = "trap";
+    synthTimbre = isSadOrDark || wantsChoir ? "vocal-choir" : "orbital-bass";
+    progressionIndex = isSadOrDark ? 6 : 7;
+    tempoBpm = isFrenetic ? 132 : 70;
+    drumsGain = Math.max(drumsGain, 0.84);
+    bassGain = Math.max(bassGain, 0.86);
+    subDroneGain = Math.max(subDroneGain, 0.8);
+    arpeggioGain = Math.max(arpeggioGain, 0.6);
+    eqLowDb = Math.max(eqLowDb, 3.5);
+    bassGlide = true;
+    arpFollowChords = true;
+    summary.push("Batida Trap / Sub-808 com grave deslizante");
+  }
+
+  if (isAmbientPerc && !isLofi && !isBossa && !isReggae && !isTrap) {
+    rhythmStyle = "ambient";
+    drumsGain = Math.max(0.24, Math.min(drumsGain, 0.38));
+    reverbMix = Math.max(reverbMix, 0.78);
+    summary.push("Percussão ambiente sutil e espaçosa");
+  }
+
+  if (isOrchestral && !isHeavyRock && !isElectronic && !isBossa && !isTrap) {
     rhythmStyle = "orchestral";
     progressionIndex = isSadOrDark ? 3 : 2;
     violinGain = Math.max(violinGain, 0.78);
     fluteGain = Math.max(fluteGain, 0.62);
     pianoGain = Math.max(pianoGain, 0.68);
     drumsGain = Math.max(drumsGain, 0.62);
+    harmonicContrast = true;
     recommendedMode = "cinematic";
-    summary.push("Arranjo orquestral com tímpanos, violino e flauta");
+    summary.push("Arranjo orquestral com tímpanos, violino e contraste de ponte");
   }
 
   if (isFrenetic) {
@@ -449,6 +602,7 @@ export function interpretMusicPrompt(
     arpeggioGain = 0.86;
     arpPatternMode = "cosmic-scatter";
     melodyDensity = "rich";
+    melodyEvolution = "improvised";
     drumsGain = 0.88;
     bassGain = Math.max(bassGain, 0.76);
     guitarGain = Math.max(guitarGain, 0.78);
@@ -466,10 +620,60 @@ export function interpretMusicPrompt(
     drumsGain = Math.max(drumsGain, 0.84);
     subDroneGain = Math.max(subDroneGain, 0.66);
     filterCutoff = Math.max(filterCutoff, 2400);
+    if (isDanzigHardRock || wantsDrive || /\bmetal\b/.test(text) || hasAny(text, ["riff", "hard", "pesad"])) {
+      guitarTone = "crunch-rock";
+    }
     if (!isMetallic) {
       synthTimbre = "space-organ";
     }
-    summary.push("Guitarra limpa estilo rock, baixo e bateria marcante");
+    summary.push(
+      guitarTone === "crunch-rock"
+        ? "Guitarra crunch estilo hard rock, baixo e bateria marcante"
+        : "Guitarra limpa estilo rock, baixo e bateria marcante"
+    );
+  }
+
+  // Dedicated timbre overrides when explicitly requested
+  if (wantsBrass) {
+    synthTimbre = "epic-brass";
+    filterCutoff = Math.max(filterCutoff, 2100);
+    synthPadMix = Math.max(synthPadMix, 0.82);
+    harmonicContrast = true;
+    summary.push("Timbre de Metais / Trompas Épicas");
+  } else if (wantsChoir) {
+    synthTimbre = "vocal-choir";
+    reverbMix = Math.max(reverbMix, 0.74);
+    synthPadMix = Math.max(synthPadMix, 0.8);
+    summary.push("Camada de Coro Vocal Etéreo");
+  } else if (wantsRhodes) {
+    synthTimbre = "electric-rhodes";
+    arpFollowChords = true;
+    swingAmount = Math.max(swingAmount, 0.22);
+    summary.push("Piano Elétrico Rhodes vintage");
+  } else if (wantsHarpKalimba) {
+    synthTimbre = "kalimba-harp";
+    arpeggioGain = Math.max(arpeggioGain, 0.72);
+    arpFollowChords = true;
+    summary.push("Dedilhado de Harpa / Kalimba Orgânica");
+  }
+
+  // Specialized world/modal scales (8..11)
+  if (hasAny(text, ["frigio", "arabe", "deserto", "egipci", "flamenc"])) {
+    progressionIndex = 8;
+    summary.push("Escala Frígio Épico / Oriental");
+  } else if (hasAny(text, ["japones", "anime", "sakura", "koto", "samurai", "zen"])) {
+    progressionIndex = 9;
+    synthTimbre = wantsBrass ? "epic-brass" : "kalimba-harp";
+    summary.push("Escala Hirajoshi Japonesa");
+  } else if (hasAny(text, ["neoclassic", "barroc", "bach", "gotico", "vivaldi"])) {
+    progressionIndex = 10;
+    violinGain = Math.max(violinGain, 0.82);
+    summary.push("Escala Menor Harmônica Neoclássica");
+  } else if (hasAny(text, ["funk", "mixolidi", "groove"])) {
+    progressionIndex = 11;
+    bassGain = Math.max(bassGain, 0.78);
+    swingAmount = Math.max(swingAmount, 0.24);
+    summary.push("Escala Mixolídio Funk & Groove");
   }
 
   if (isSpacey) {
@@ -515,85 +719,169 @@ export function interpretMusicPrompt(
     useCustomDrumPattern = true;
     customDrumPattern = {
       kick: [
-        true,
-        false,
-        false,
-        false,
-        false,
-        false,
-        true,
-        false,
-        true,
-        false,
-        false,
-        false,
-        true,
-        false,
-        false,
-        false,
+        true, false, false, false, false, false, true, false,
+        true, false, false, false, true, false, false, false,
       ],
       snare: [
-        false,
-        false,
-        false,
-        false,
-        true,
-        false,
-        false,
-        true,
-        false,
-        false,
-        false,
-        false,
-        true,
-        false,
-        false,
-        false,
+        false, false, false, false, true, false, false, true,
+        false, false, false, false, true, false, false, false,
       ],
       hat: [
-        true,
-        false,
-        true,
-        true,
-        true,
-        false,
-        true,
-        false,
-        true,
-        true,
-        true,
-        false,
-        true,
-        false,
-        true,
-        true,
+        true, false, true, true, true, false, true, false,
+        true, true, true, false, true, false, true, true,
       ],
     };
     sectionTimeline = {
       A: ["pad", "sub", "wind", "sonar", "arp"],
       B: ["pad", "sub", "wind", "sonar", "arp", "bass", "guitar", "drums"],
       climax: [
-        "pad",
-        "sub",
-        "wind",
-        "sonar",
-        "arp",
-        "bass",
-        "guitar",
-        "piano",
-        "violin",
-        "drums",
+        "pad", "sub", "wind", "sonar", "arp",
+        "bass", "guitar", "piano", "violin", "drums",
       ],
       bridge: ["pad", "sub", "wind", "sonar", "piano", "guitar"],
     };
     summary.push(
       "Clima espacial industrial com arpejo mecânico (estilo Factorio)"
     );
+  } else if (isDanzigHardRock && !isLofi && !isBossa) {
+    progressionIndex = 6; // Bm7 / power chords B5 - G5 - E5 - F#5
+    tempoBpm = isFrenetic ? 134 : 128;
+    filterCutoff = 2900;
+    reverbMix = 0.28;
+    delayMix = wantsDelay ? 0.45 : 0.16;
+    driveAmount = Math.max(driveAmount, 0.24);
+    synthTimbre = "space-organ";
+    rhythmStyle = "rock";
+    studioFinish = "clean-studio";
+    arrangementStructure = "crescendo";
+    melodyDensity = "balanced";
+    guitarTone = "crunch-rock";
+    guitarGain = 0.88;
+    bassGain = 0.82;
+    drumsGain = 0.86;
+    synthPadMix = 0.24;
+    subDroneGain = 0.22;
+    cosmicWindGain = 0.08;
+    sonarPulseGain = 0;
+    arpeggioGain = 0.12;
+    acousticGuitarGain = 0;
+    pianoGain = 0;
+    violinGain = 0;
+    fluteGain = 0;
+    swingAmount = wantsSwing ? 0.14 : 0.02;
+    eqLowDb = 2.5;
+    eqMidDb = 1.5;
+    eqHighDb = 1;
+    masteringProfile = "industrial-weight";
+    useCustomDrumPattern = true;
+    customDrumPattern = {
+      kick: [
+        true, false, false, false, false, false, true, false,
+        true, false, false, false, false, false, true, false,
+      ],
+      snare: [
+        false, false, false, false, true, false, false, false,
+        false, false, false, false, true, false, false, false,
+      ],
+      hat: [
+        true, false, true, false, true, false, true, false,
+        true, false, true, false, true, false, true, false,
+      ],
+    };
+    sectionTimeline = {
+      A: ["guitar", "bass", "drums"],
+      B: ["guitar", "bass", "drums", "pad"],
+      climax: ["guitar", "bass", "drums", "pad", "sub", "arp"],
+      bridge: ["guitar", "bass", "drums"],
+    };
+    summary.push(
+      "Paleta Hard Rock anos 80 (guitarra crunch, baixo firme e bateria rock)"
+    );
+  }
+
+  // Time signature detection (Pillar 3)
+  if (hasAny(text, ["valsa", "waltz", "3/4", "ternari"])) {
+    timeSignature = "3/4";
+    summary.push("Compasso 3/4 (Valsa)");
+  } else if (hasAny(text, ["6/8", "celta", "balada", "fluido", "barcarol"])) {
+    timeSignature = "6/8";
+    summary.push("Compasso 6/8 fluido");
+  } else if (hasAny(text, ["5/4", "assimetric", "progressivo", "impar"])) {
+    timeSignature = "5/4";
+    summary.push("Compasso 5/4 progressivo");
+  }
+
+  // Transpose & Harmonic Contrast (Pillar 3)
+  if (hasAny(text, ["tom mais agudo", "subir tom", "mais alto no tom"])) {
+    transposeSemitones = 2;
+    summary.push("Transposição +2 semitons");
+  } else if (hasAny(text, ["tom mais grave", "descer tom", "tom escuro"])) {
+    transposeSemitones = -2;
+    summary.push("Transposição -2 semitons");
+  }
+
+  if (
+    hasAny(text, [
+      "modulac",
+      "contraste",
+      "ponte dramatica",
+      "mudanca de tom",
+      "aventura",
+    ])
+  ) {
+    harmonicContrast = true;
+    summary.push("Contraste harmônico entre ponte e clímax");
+  }
+
+  // Fills, Evolution, Arp chords & Bass glide (Pillars 2 & 4)
+  if (hasAny(text, ["sem virada", "sem viradas", "batida reta fixa"])) {
+    drumFills = false;
+  } else if (hasAny(text, ["virada", "viradas", "fill"])) {
+    drumFills = true;
+  }
+
+  if (hasAny(text, ["motivo fixo", "repetitiv", "ostinato"])) {
+    melodyEvolution = "static";
+  } else if (hasAny(text, ["improvis", "solo variado", "melodia livre"])) {
+    melodyEvolution = "improvised";
+    summary.push("Evolução melódica variada");
+  }
+
+  if (hasAny(text, ["arpejo nos acordes", "arpejo harmonico"])) {
+    arpFollowChords = true;
+  }
+  if (hasAny(text, ["glide", "slide", "portamento", "deslizante"])) {
+    bassGlide = true;
+    summary.push("Baixo com glide (portamento)");
   }
 
   if (wantsCleanStudio) {
     studioFinish = "clean-studio";
+    masteringProfile = "clean";
     summary.push("Acabamento Estúdio Limpo");
+  }
+
+  if (isFactorioStyle && !isLofi) {
+    masteringProfile = "industrial-weight";
+  } else if (isLofi) {
+    masteringProfile = "lofi-tape";
+  } else if (isOrchestral || isUpbeat || wantsBrass) {
+    masteringProfile = "cinema-epic";
+  }
+
+  if (hasAny(text, ["mais grave", "grave pesado", "subgrave forte", "bass boost"])) {
+    eqLowDb = 4;
+    summary.push("EQ com reforço nos graves (+4 dB)");
+  } else if (hasAny(text, ["menos grave", "grave leve"])) {
+    eqLowDb = -4;
+  }
+  if (hasAny(text, ["mais medio", "medios presentes", "mais corpo"])) {
+    eqMidDb = 3;
+  }
+  if (hasAny(text, ["mais agudo", "mais brilho", "cristalin"])) {
+    eqHighDb = 4;
+  } else if (hasAny(text, ["abafado", "menos agudo", "suave nos agudos"])) {
+    eqHighDb = -4;
   }
 
   if (wantsDryFx) {
@@ -778,6 +1066,18 @@ export function interpretMusicPrompt(
       driveAmount,
       lfoDepth,
       lfoRateHz,
+      eqLowDb,
+      eqMidDb,
+      eqHighDb,
+      masteringProfile,
+      timeSignature,
+      transposeSemitones,
+      harmonicContrast,
+      drumFills,
+      melodyEvolution,
+      arpFollowChords,
+      bassGlide,
+      guitarTone,
       useCustomDrumPattern,
       customDrumPattern,
       useCustomMelodySteps: false,

@@ -3,11 +3,11 @@
 import { AudioExportFormat, ExportMode, SynthParams } from "../types/solaris";
 import {
   encodePcmToFlacArrayBuffer,
-  encodePcmToMp3ArrayBuffer,
   encodePcmToWavArrayBuffer,
   optimizeRawAudio,
   quantizeFloatToPcm16,
 } from "./audioEncodingCore";
+import { encodePcmToMp3ArrayBuffer } from "./mp3Encoding";
 import { renderPureJsPcmMix } from "./pureJsTrackRenderer";
 
 export type WorkerEncodeTask =
@@ -30,6 +30,7 @@ export interface AudioExportWorkerRequest {
   exportFormat?: AudioExportFormat;
   synthParams?: SynthParams;
   targetDurationSeconds?: number;
+  omitFloatBuffers?: boolean;
 }
 
 export type AudioExportWorkerResponse =
@@ -63,6 +64,7 @@ ctx.onmessage = (ev: MessageEvent<AudioExportWorkerRequest>) => {
     exportFormat,
     synthParams,
     targetDurationSeconds,
+    omitFloatBuffers,
   } = ev.data;
 
   try {
@@ -118,13 +120,14 @@ ctx.onmessage = (ev: MessageEvent<AudioExportWorkerRequest>) => {
         exportMode,
         targetFormat
       );
+      const needFloat = !omitFloatBuffers;
       const optimized = optimizeRawAudio(
         rendered.left,
         rendered.right,
         rendered.sampleRate,
         exportMode,
         {
-          needFloat: true,
+          needFloat,
           needPcm16: true,
         }
       );
@@ -146,21 +149,35 @@ ctx.onmessage = (ev: MessageEvent<AudioExportWorkerRequest>) => {
                 optimized.rightPcm16,
                 optimized.sampleRate
               );
-      const outLeft = optimized.leftFloat.buffer as ArrayBuffer;
-      const outRight = optimized.rightFloat.buffer as ArrayBuffer;
-      const response: AudioExportWorkerResponse = {
-        id,
-        ok: true,
-        task,
-        frameCount: optimized.frameCount,
-        sampleRate: optimized.sampleRate,
-        actualDurationSeconds:
-          Math.round((optimized.frameCount / optimized.sampleRate) * 10) / 10,
-        encodedBuffer,
-        leftFloatBuffer: outLeft,
-        rightFloatBuffer: outRight,
-      };
-      ctx.postMessage(response, [encodedBuffer, outLeft, outRight]);
+      if (needFloat) {
+        const outLeft = optimized.leftFloat.buffer as ArrayBuffer;
+        const outRight = optimized.rightFloat.buffer as ArrayBuffer;
+        const response: AudioExportWorkerResponse = {
+          id,
+          ok: true,
+          task,
+          frameCount: optimized.frameCount,
+          sampleRate: optimized.sampleRate,
+          actualDurationSeconds:
+            Math.round((optimized.frameCount / optimized.sampleRate) * 10) / 10,
+          encodedBuffer,
+          leftFloatBuffer: outLeft,
+          rightFloatBuffer: outRight,
+        };
+        ctx.postMessage(response, [encodedBuffer, outLeft, outRight]);
+      } else {
+        const response: AudioExportWorkerResponse = {
+          id,
+          ok: true,
+          task,
+          frameCount: optimized.frameCount,
+          sampleRate: optimized.sampleRate,
+          actualDurationSeconds:
+            Math.round((optimized.frameCount / optimized.sampleRate) * 10) / 10,
+          encodedBuffer,
+        };
+        ctx.postMessage(response, [encodedBuffer]);
+      }
       return;
     }
 

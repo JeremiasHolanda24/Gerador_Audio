@@ -3,7 +3,10 @@ import {
   ArrangementStructure,
   ArpPatternMode,
   CustomDrumPattern,
+  GuitarTone,
+  MasteringProfileId,
   MelodyDensity,
+  MelodyEvolutionMode,
   PreviewInstrumentId,
   RhythmStyle,
   SectionTimelineMap,
@@ -11,6 +14,7 @@ import {
   SynthParams,
   SynthTimbreId,
   ThemePreset,
+  TimeSignatureId,
 } from "../types/solaris";
 
 export const STUDIO_ALBUM_COVER =
@@ -46,9 +50,38 @@ export const DEFAULT_SYNTH_PARAMS: SynthParams = {
   driveAmount: 0,
   lfoDepth: 0.28,
   lfoRateHz: 0.15,
+  eqLowDb: 0,
+  eqMidDb: 0,
+  eqHighDb: 0,
+  masteringProfile: "clean",
+  transposeSemitones: 0,
+  timeSignature: "4/4",
+  harmonicContrast: false,
+  drumFills: true,
+  melodyEvolution: "call-response",
+  arpFollowChords: false,
+  bassGlide: false,
+  guitarTone: "clean",
   mutedInstruments: [],
   soloedInstruments: [],
 };
+
+export const GUITAR_TONES: Array<{
+  id: GuitarTone;
+  name: string;
+  detail: string;
+}> = [
+  {
+    id: "clean",
+    name: "Limpa de Estúdio",
+    detail: "Brilho limpo e definido para acordes e dedilhados",
+  },
+  {
+    id: "crunch-rock",
+    name: "Crunch / Hard Rock",
+    detail: "Amp valvulado saturado para riffs e power chords pesados",
+  },
+];
 
 export const SYNTH_TIMBRES: Array<{
   id: SynthTimbreId;
@@ -74,6 +107,26 @@ export const SYNTH_TIMBRES: Array<{
     id: "orbital-bass",
     name: "Grave Profundo",
     detail: "Corpo grave denso com ressonância quente",
+  },
+  {
+    id: "epic-brass",
+    name: "Metais / Trompas Épicas",
+    detail: "Sopro cinematográfico encorpado e brilhante",
+  },
+  {
+    id: "vocal-choir",
+    name: "Coro Vocal Etéreo",
+    detail: "Formantes vocais aveludados em camadas",
+  },
+  {
+    id: "electric-rhodes",
+    name: "Piano Elétrico Rhodes",
+    detail: "Campânula vintage doce e aveludada",
+  },
+  {
+    id: "kalimba-harp",
+    name: "Harpa / Kalimba Orgânica",
+    detail: "Dedilhado cristalino de madeira e cordas",
   },
 ];
 
@@ -133,6 +186,55 @@ export const RHYTHM_STYLES: Array<{
     name: "Épica / Orquestral",
     detail: "Tímpanos profundos e pratos cinematográficos",
   },
+  {
+    id: "bossa",
+    name: "Bossa / Samba Suave",
+    detail: "Aro sincopado, surdo macio e chimbau leve",
+  },
+  {
+    id: "reggae",
+    name: "Reggae / Dub Groove",
+    detail: "One-drop no contratempo e aro seco marcante",
+  },
+  {
+    id: "trap",
+    name: "Trap / Sub-808",
+    detail: "Subgrave 808 longo, palma forte e chimbau ágil",
+  },
+  {
+    id: "ambient",
+    name: "Percussão Ambiente",
+    detail: "Pulsos sutis, escova leve e espaço aberto",
+  },
+];
+
+export const TIME_SIGNATURES: Array<{
+  id: TimeSignatureId;
+  name: string;
+  detail: string;
+}> = [
+  { id: "4/4", name: "4/4 Clássico", detail: "Pulso padrão equilibrado (4 tempos)" },
+  { id: "3/4", name: "3/4 Valsa", detail: "Balanço ternário elegante (3 tempos)" },
+  { id: "6/8", name: "6/8 Fluido", detail: "Cadência ondulante em dois pulsos ternários" },
+  { id: "5/4", name: "5/4 Progressivo", detail: "Compasso assimétrico cinematográfico (3+2)" },
+];
+
+export const MELODY_EVOLUTION_MODES: Array<{
+  id: MelodyEvolutionMode;
+  name: string;
+  detail: string;
+}> = [
+  { id: "static", name: "Fixa", detail: "Repete o motivo melódico original" },
+  {
+    id: "call-response",
+    name: "Pergunta e Resposta",
+    detail: "Alterna frases abertas e conclusivas",
+  },
+  {
+    id: "improvised",
+    name: "Variada / Livre",
+    detail: "Ornamentos e saltos no clímax",
+  },
 ];
 
 export const STUDIO_FINISHES: Array<{
@@ -154,6 +256,33 @@ export const STUDIO_FINISHES: Array<{
     id: "retro-lofi",
     name: "Retrô Lo-Fi (Fita)",
     detail: "Aveludado e quente como fita cassete",
+  },
+];
+
+export const MASTERING_PROFILES: Array<{
+  id: MasteringProfileId;
+  name: string;
+  detail: string;
+}> = [
+  {
+    id: "clean",
+    name: "Estúdio Limpo",
+    detail: "Resposta plana e transparente",
+  },
+  {
+    id: "industrial-weight",
+    name: "Peso Industrial",
+    detail: "Subgrave reforçado e presença metálica",
+  },
+  {
+    id: "cinema-epic",
+    name: "Cinema Épico",
+    detail: "Corpo largo e brilho panorâmico",
+  },
+  {
+    id: "lofi-tape",
+    name: "Fita Lo-Fi",
+    detail: "Calor analógico e agudos suavizados",
   },
 ];
 
@@ -350,6 +479,7 @@ export const THEME_PRESETS: ThemePreset[] = [
       driveAmount: 0.22,
       lfoDepth: 0.42,
       lfoRateHz: 0.18,
+      masteringProfile: "industrial-weight",
       useCustomDrumPattern: true,
       customDrumPattern: {
         kick: [
@@ -422,6 +552,7 @@ export const THEME_PRESETS: ThemePreset[] = [
       driveAmount: 0.34,
       lfoDepth: 0.48,
       lfoRateHz: 0.28,
+      masteringProfile: "industrial-weight",
       useCustomDrumPattern: true,
       customDrumPattern: {
         kick: [
@@ -453,6 +584,204 @@ export const THEME_PRESETS: ThemePreset[] = [
           "drums",
         ],
         bridge: ["pad", "sub", "wind", "sonar", "bass"],
+      },
+    },
+  },
+  {
+    id: "bossa-solar-rhodes",
+    name: "Bossa Solar & Rhodes",
+    subtitle: "Bossa / Groove · 84 BPM",
+    bpm: 84,
+    atmosphere: "Caloroso, sincopado e solar",
+    synthCharacter:
+      "Rhodes aveludado, violão dedilhado, flauta e bateria bossa",
+    description:
+      "Arranjo brasileiro leve e elegante em Mixolídio, unindo Piano Elétrico Rhodes, violão acústico, flauta melódica e bateria Bossa com swing natural.",
+    synthConfig: {
+      progressionIndex: 11,
+      tempoBpm: 84,
+      filterCutoff: 1650,
+      reverbMix: 0.48,
+      synthPadMix: 0.62,
+      subDroneGain: 0.34,
+      cosmicWindGain: 0.16,
+      sonarPulseGain: 0.24,
+      arpeggioGain: 0.46,
+      guitarGain: 0.22,
+      acousticGuitarGain: 0.78,
+      pianoGain: 0.6,
+      violinGain: 0.24,
+      bassGain: 0.64,
+      fluteGain: 0.58,
+      drumsGain: 0.54,
+      rhythmStyle: "bossa",
+      studioFinish: "clean-studio",
+      arrangementStructure: "crescendo",
+      melodyDensity: "balanced",
+      synthTimbre: "electric-rhodes",
+      arpPatternMode: "pendulum",
+      swingAmount: 0.2,
+      timeSignature: "4/4",
+      harmonicContrast: true,
+      drumFills: true,
+      melodyEvolution: "call-response",
+      arpFollowChords: true,
+      bassGlide: false,
+      masteringProfile: "clean",
+    },
+  },
+  {
+    id: "valsa-catedral-metais",
+    name: "Valsa Catedral 3/4",
+    subtitle: "Compasso 3/4 · Metais e Coro",
+    bpm: 92,
+    atmosphere: "Grandioso em 3 tempos",
+    synthCharacter:
+      "Trompas épicas, violino solo, piano, tímpanos e contraste de ponte",
+    description:
+      "Valsa cinematográfica em compasso 3/4 com metais épicos, violino expressivo, contraste harmônico na ponte e clímax elevado.",
+    synthConfig: {
+      progressionIndex: 10,
+      tempoBpm: 92,
+      filterCutoff: 2100,
+      reverbMix: 0.72,
+      synthPadMix: 0.8,
+      subDroneGain: 0.56,
+      cosmicWindGain: 0.3,
+      sonarPulseGain: 0.34,
+      arpeggioGain: 0.42,
+      guitarGain: 0.2,
+      acousticGuitarGain: 0.32,
+      pianoGain: 0.72,
+      violinGain: 0.76,
+      bassGain: 0.58,
+      fluteGain: 0.44,
+      drumsGain: 0.58,
+      rhythmStyle: "orchestral",
+      studioFinish: "deep-space",
+      arrangementStructure: "epic-finale",
+      melodyDensity: "rich",
+      synthTimbre: "epic-brass",
+      arpPatternMode: "ascending",
+      timeSignature: "3/4",
+      harmonicContrast: true,
+      drumFills: true,
+      melodyEvolution: "improvised",
+      arpFollowChords: true,
+      bassGlide: false,
+      masteringProfile: "cinema-epic",
+    },
+  },
+  {
+    id: "trap-sideral-coro",
+    name: "Trap Sideral & Coro",
+    subtitle: "Sub-808 com Glide · 70 BPM",
+    bpm: 70,
+    atmosphere: "Noturno com subgrave deslizante",
+    synthCharacter:
+      "Coro etéreo, 808 profundo com glide, chimbau rápido e arpejo",
+    description:
+      "Batida moderna Trap/808 combinada com coro vocal etéreo, arpejo ligado aos acordes e portamento deslizante no baixo.",
+    synthConfig: {
+      progressionIndex: 6,
+      tempoBpm: 70,
+      filterCutoff: 1380,
+      reverbMix: 0.66,
+      synthPadMix: 0.78,
+      subDroneGain: 0.76,
+      cosmicWindGain: 0.44,
+      sonarPulseGain: 0.42,
+      arpeggioGain: 0.58,
+      guitarGain: 0.28,
+      acousticGuitarGain: 0.12,
+      pianoGain: 0.48,
+      violinGain: 0.34,
+      bassGain: 0.84,
+      fluteGain: 0.32,
+      drumsGain: 0.82,
+      rhythmStyle: "trap",
+      studioFinish: "deep-space",
+      arrangementStructure: "steady",
+      melodyDensity: "balanced",
+      synthTimbre: "vocal-choir",
+      arpPatternMode: "cosmic-scatter",
+      timeSignature: "4/4",
+      harmonicContrast: false,
+      drumFills: true,
+      melodyEvolution: "call-response",
+      arpFollowChords: true,
+      bassGlide: true,
+      eqLowDb: 3,
+      masteringProfile: "industrial-weight",
+    },
+  },
+  {
+    id: "hard-rock-classico",
+    name: "Hard Rock Clássico (Anos 80)",
+    subtitle: "Guitarra Crunch · 128 BPM",
+    bpm: 128,
+    atmosphere: "Riff pesado, bateria firme e baixo pulsante",
+    synthCharacter:
+      "Guitarra crunch valvulada, baixo elétrico firme, bateria rock e órgão",
+    description:
+      "Inspirado na sonoridade de banda clássica dos anos 80 (como Danzig - Mother): power chords com amplificador saturado, palm-mute marcante, bateria rock firme em 4/4 e baixo elétrico encorpado.",
+    synthConfig: {
+      progressionIndex: 6,
+      tempoBpm: 128,
+      filterCutoff: 2900,
+      reverbMix: 0.28,
+      delayMix: 0.16,
+      driveAmount: 0.24,
+      swingAmount: 0.02,
+      synthPadMix: 0.24,
+      subDroneGain: 0.22,
+      cosmicWindGain: 0.08,
+      sonarPulseGain: 0,
+      arpeggioGain: 0.12,
+      guitarGain: 0.88,
+      guitarTone: "crunch-rock",
+      acousticGuitarGain: 0,
+      pianoGain: 0,
+      violinGain: 0,
+      bassGain: 0.82,
+      fluteGain: 0,
+      drumsGain: 0.86,
+      rhythmStyle: "rock",
+      studioFinish: "clean-studio",
+      arrangementStructure: "crescendo",
+      melodyDensity: "balanced",
+      synthTimbre: "space-organ",
+      arpPatternMode: "ascending",
+      timeSignature: "4/4",
+      harmonicContrast: false,
+      drumFills: true,
+      melodyEvolution: "call-response",
+      arpFollowChords: false,
+      bassGlide: false,
+      eqLowDb: 2.5,
+      eqMidDb: 1.5,
+      eqHighDb: 1,
+      masteringProfile: "industrial-weight",
+      useCustomDrumPattern: true,
+      customDrumPattern: {
+        kick: [
+          true, false, false, false, false, false, true, false,
+          true, false, false, false, false, false, true, false,
+        ],
+        snare: [
+          false, false, false, false, true, false, false, false,
+          false, false, false, false, true, false, false, false,
+        ],
+        hat: [
+          true, false, true, false, true, false, true, false,
+          true, false, true, false, true, false, true, false,
+        ],
+      },
+      sectionTimeline: {
+        A: ["guitar", "bass", "drums"],
+        B: ["guitar", "bass", "drums", "pad"],
+        climax: ["guitar", "bass", "drums", "pad", "sub", "arp"],
+        bridge: ["guitar", "bass", "drums"],
       },
     },
   },
@@ -626,7 +955,270 @@ export const CHORD_PROGRESSIONS: ChordProgression[] = [
       { freq: 622.25, label: "Eb5" },
     ],
   },
+  {
+    name: "Frígio Épico / Oriental",
+    keyLabel: "E · Fmaj7 · Dm7 · G#dim/E",
+    chords: [
+      [82.41, 123.47, 164.81, 207.65, 246.94],
+      [87.31, 130.81, 174.61, 220.0, 261.63],
+      [73.42, 110.0, 146.83, 174.61, 220.0],
+      [82.41, 130.81, 174.61, 207.65, 293.66],
+    ],
+    scalePool: [
+      { freq: 329.63, label: "E4" },
+      { freq: 349.23, label: "F4" },
+      { freq: 415.3, label: "G#4" },
+      { freq: 440.0, label: "A4" },
+      { freq: 493.88, label: "B4" },
+      { freq: 523.25, label: "C5" },
+      { freq: 587.33, label: "D5" },
+      { freq: 659.25, label: "E5" },
+    ],
+  },
+  {
+    name: "Hirajoshi Japonês",
+    keyLabel: "Am(no3) · Fmaj7 · Esus4 · Am9",
+    chords: [
+      [110.0, 164.81, 220.0, 246.94, 329.63],
+      [87.31, 130.81, 174.61, 220.0, 261.63],
+      [82.41, 123.47, 164.81, 220.0, 261.63],
+      [110.0, 164.81, 220.0, 261.63, 329.63],
+    ],
+    scalePool: [
+      { freq: 440.0, label: "A4" },
+      { freq: 493.88, label: "B4" },
+      { freq: 523.25, label: "C5" },
+      { freq: 659.25, label: "E5" },
+      { freq: 698.46, label: "F5" },
+      { freq: 880.0, label: "A5" },
+      { freq: 987.77, label: "B5" },
+      { freq: 1046.5, label: "C6" },
+    ],
+  },
+  {
+    name: "Menor Harmônica Neoclássica",
+    keyLabel: "Am · Dm7 · E7 · Fmaj7",
+    chords: [
+      [110.0, 164.81, 220.0, 261.63, 329.63],
+      [73.42, 110.0, 146.83, 174.61, 220.0],
+      [82.41, 123.47, 164.81, 207.65, 293.66],
+      [87.31, 130.81, 174.61, 220.0, 261.63],
+    ],
+    scalePool: [
+      { freq: 440.0, label: "A4" },
+      { freq: 493.88, label: "B4" },
+      { freq: 523.25, label: "C5" },
+      { freq: 587.33, label: "D5" },
+      { freq: 659.25, label: "E5" },
+      { freq: 698.46, label: "F5" },
+      { freq: 830.61, label: "G#5" },
+      { freq: 880.0, label: "A5" },
+    ],
+  },
+  {
+    name: "Mixolídio Funk & Groove",
+    keyLabel: "D9 · Cadd9 · G7 · Am7/D",
+    chords: [
+      [73.42, 110.0, 146.83, 185.0, 261.63],
+      [130.81, 164.81, 196.0, 246.94, 293.66],
+      [98.0, 146.83, 196.0, 246.94, 349.23],
+      [73.42, 130.81, 164.81, 220.0, 293.66],
+    ],
+    scalePool: [
+      { freq: 293.66, label: "D4" },
+      { freq: 329.63, label: "E4" },
+      { freq: 369.99, label: "F#4" },
+      { freq: 392.0, label: "G4" },
+      { freq: 440.0, label: "A4" },
+      { freq: 493.88, label: "B4" },
+      { freq: 523.25, label: "C5" },
+      { freq: 587.33, label: "D5" },
+    ],
+  },
 ];
+
+export interface TimeSignatureSpec {
+  id: TimeSignatureId;
+  stepsPerBar16: number;
+  stepsPerBar8: number;
+  beatsPerBar: number;
+  midiNumerator: number;
+  midiDenominatorPow: number;
+  chordBars: number;
+}
+
+export function getTimeSignatureSpec(ts?: TimeSignatureId): TimeSignatureSpec {
+  if (ts === "3/4") {
+    return {
+      id: "3/4",
+      stepsPerBar16: 12,
+      stepsPerBar8: 6,
+      beatsPerBar: 3,
+      midiNumerator: 3,
+      midiDenominatorPow: 2,
+      chordBars: 2,
+    };
+  }
+  if (ts === "6/8") {
+    return {
+      id: "6/8",
+      stepsPerBar16: 12,
+      stepsPerBar8: 6,
+      beatsPerBar: 3,
+      midiNumerator: 6,
+      midiDenominatorPow: 3,
+      chordBars: 2,
+    };
+  }
+  if (ts === "5/4") {
+    return {
+      id: "5/4",
+      stepsPerBar16: 20,
+      stepsPerBar8: 10,
+      beatsPerBar: 5,
+      midiNumerator: 5,
+      midiDenominatorPow: 2,
+      chordBars: 2,
+    };
+  }
+  return {
+    id: "4/4",
+    stepsPerBar16: 16,
+    stepsPerBar8: 8,
+    beatsPerBar: 4,
+    midiNumerator: 4,
+    midiDenominatorPow: 2,
+    chordBars: 2,
+  };
+}
+
+export function clampTransposeSemitones(semitones?: number): number {
+  if (typeof semitones !== "number" || !Number.isFinite(semitones)) return 0;
+  return Math.max(-6, Math.min(6, Math.round(semitones)));
+}
+
+export function formatTransposeLabel(semitones?: number): string {
+  const safe = clampTransposeSemitones(semitones);
+  if (safe === 0) return "Original (0)";
+  return `${safe > 0 ? "+" : ""}${safe} semitons`;
+}
+
+export function getSectionPitchMultiplier(
+  section: ArrangementSectionId,
+  barIndex: number,
+  params: Pick<SynthParams, "transposeSemitones" | "harmonicContrast">
+): number {
+  const baseSemi = clampTransposeSemitones(params.transposeSemitones);
+  let sectionSemi = 0;
+  if (params.harmonicContrast) {
+    if (section === "bridge") {
+      sectionSemi = -5;
+    } else if (section === "climax" && barIndex % 4 >= 2) {
+      sectionSemi = 2;
+    }
+  }
+  return Math.pow(2, (baseSemi + sectionSemi) / 12);
+}
+
+export function getChordForBar(
+  prog: ChordProgression,
+  barIndex: number,
+  section: ArrangementSectionId,
+  params: Pick<SynthParams, "transposeSemitones" | "harmonicContrast">
+): number[] {
+  const chordStep = Math.floor(barIndex / 2);
+  const rawIdx =
+    params.harmonicContrast && section === "bridge"
+      ? (chordStep + 2) % prog.chords.length
+      : chordStep % prog.chords.length;
+  const mult = getSectionPitchMultiplier(section, barIndex, params);
+  return prog.chords[rawIdx].map((f) => f * mult);
+}
+
+export function pickEvolvingScaleNote(
+  pool: Array<{ freq: number; label: string }>,
+  barIndex: number,
+  stepInBar8: number,
+  section: ArrangementSectionId,
+  params: Pick<
+    SynthParams,
+    "melodySeed" | "melodyEvolution" | "transposeSemitones" | "harmonicContrast"
+  >,
+  voiceOffset = 0
+): { freq: number; label: string } {
+  const len = pool.length;
+  const mode: MelodyEvolutionMode = params.melodyEvolution ?? "call-response";
+  const mult = getSectionPitchMultiplier(section, barIndex, params);
+  const seed = Math.abs(Math.floor(params.melodySeed || 1));
+
+  let idx = (Math.floor((barIndex * 2 + stepInBar8 / 4)) * (voiceOffset === 0 ? 2 : 3) + voiceOffset + seed) % len;
+
+  if (mode === "call-response") {
+    const isResponseBar = barIndex % 2 === 1;
+    const baseStep = Math.floor(stepInBar8 / 2);
+    if (!isResponseBar) {
+      // Question phrase: ascends gently away from root
+      idx = (seed + voiceOffset + baseStep * 2 + (section === "climax" ? 2 : 1)) % len;
+    } else {
+      // Answer phrase: resolves back toward stable root / 5th / 3rd
+      const cadence = [4, 2, 1, 0];
+      idx = (seed + voiceOffset + cadence[baseStep % cadence.length]) % len;
+    }
+  } else if (mode === "improvised") {
+    const hash = ((seed * 1103515245 + barIndex * 12345 + stepInBar8 * 2654435761 + voiceOffset * 97) >>> 0) % 997;
+    idx = (hash + (section === "climax" ? 2 : 0)) % len;
+  }
+
+  const chosen = pool[idx];
+  const octaveBoost =
+    mode !== "static" &&
+    section === "climax" &&
+    barIndex % 2 === 1 &&
+    stepInBar8 >= 4 &&
+    chosen.freq * mult * 1.5 <= 1250
+      ? 1.5
+      : 1;
+  return {
+    freq: chosen.freq * mult * octaveBoost,
+    label: chosen.label,
+  };
+}
+
+export function pickArpNoteFreq(
+  seq: Array<{ freq: number; label: string }>,
+  activeChord: number[],
+  arpIdx: number,
+  barIndex: number,
+  stepInBar8: number,
+  section: ArrangementSectionId,
+  params: Pick<
+    SynthParams,
+    "melodySeed" | "melodyEvolution" | "arpFollowChords" | "transposeSemitones" | "harmonicContrast"
+  >
+): number {
+  const mode: MelodyEvolutionMode = params.melodyEvolution ?? "call-response";
+  const mult = getSectionPitchMultiplier(section, barIndex, params);
+
+  if (params.arpFollowChords && (stepInBar8 % 2 === 0 || arpIdx % 3 === 0)) {
+    // Weave active chord tones (already transposed + contrasted) into the arpeggio octave
+    const chordTone = activeChord[(arpIdx + (barIndex % 2)) % activeChord.length];
+    let f = chordTone;
+    while (f < 260) f *= 2;
+    while (f > 780) f /= 2;
+    return f;
+  }
+
+  let seqIdx = arpIdx % seq.length;
+  if (mode === "call-response" && barIndex % 2 === 1) {
+    // Answering phrase mirrors the sequence downward on odd bars
+    seqIdx = (seq.length - 1 - (arpIdx % seq.length) + seq.length) % seq.length;
+  } else if (mode === "improvised") {
+    const hop = ((params.melodySeed + barIndex * 3 + arpIdx) % 3) - 1;
+    seqIdx = (arpIdx + hop + seq.length) % seq.length;
+  }
+
+  return seq[seqIdx].freq * mult;
+}
 
 export function buildMelodySequence(
   progressionIndex: number,
@@ -825,6 +1417,70 @@ export function buildDefaultDrumPattern(
       ],
     };
   }
+  if (style === "bossa") {
+    return {
+      kick: [
+        true, false, false, true, true, false, false, false,
+        true, false, false, true, true, false, false, false,
+      ],
+      snare: [
+        true, false, false, true, false, false, true, false,
+        false, false, true, false, true, false, false, false,
+      ],
+      hat: [
+        true, true, true, true, true, true, true, true,
+        true, true, true, true, true, true, true, true,
+      ],
+    };
+  }
+  if (style === "reggae") {
+    return {
+      kick: [
+        false, false, false, false, false, false, false, false,
+        true, false, false, false, false, false, false, false,
+      ],
+      snare: [
+        false, false, false, false, false, false, false, false,
+        true, false, false, false, false, false, true, false,
+      ],
+      hat: [
+        true, false, true, true, true, false, true, false,
+        true, false, true, true, true, false, true, false,
+      ],
+    };
+  }
+  if (style === "trap") {
+    return {
+      kick: [
+        true, false, false, false, false, false, true, false,
+        false, false, true, false, false, false, false, false,
+      ],
+      snare: [
+        false, false, false, false, false, false, false, false,
+        true, false, false, false, false, false, false, false,
+      ],
+      hat: [
+        true, true, true, true, true, true, true, true,
+        true, true, true, true, true, true, true, true,
+      ],
+    };
+  }
+  if (style === "ambient") {
+    return {
+      kick: [
+        true, false, false, false, false, false, false, false,
+        false, false, false, false, false, false, false, false,
+      ],
+      snare: [
+        false, false, false, false, false, false, false, false,
+        true, false, false, false, false, false, false, false,
+      ],
+      hat: [
+        true, false, false, false, true, false, false, false,
+        true, false, false, false, true, false, false, false,
+      ],
+    };
+  }
   return {
     kick: [
       true, false, false, false, false, false, true, false,
@@ -869,10 +1525,22 @@ export function buildDefaultBassStepIndices(
   seed = 1
 ): number[] {
   const variant = Math.abs(Math.floor(seed)) % 2;
-  if (style === "electronic") {
+  if (style === "electronic" || style === "trap") {
     return [
       0, -1, 0, -1, 4, -1, 0, -1,
       0, -1, 2, -1, 4, -1, variant === 0 ? 5 : 6, -1,
+    ];
+  }
+  if (style === "bossa") {
+    return [
+      0, -1, -1, 4, -1, -1, 0, -1,
+      0, -1, -1, 4, -1, -1, 2, -1,
+    ];
+  }
+  if (style === "reggae") {
+    return [
+      -1, -1, 0, -1, -1, -1, 2, -1,
+      0, -1, -1, -1, 4, -1, 2, -1,
     ];
   }
   if (style === "lofi") {
@@ -881,7 +1549,7 @@ export function buildDefaultBassStepIndices(
       0, -1, -1, -1, 4, -1, -1, -1,
     ];
   }
-  if (style === "orchestral") {
+  if (style === "orchestral" || style === "ambient") {
     return [
       0, -1, -1, -1, -1, -1, -1, -1,
       0, -1, -1, -1, 4, -1, -1, -1,

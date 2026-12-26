@@ -102,6 +102,42 @@ function toFirestoreSynthParams(raw: SynthParams): Record<string, unknown> {
   if (typeof sp.lfoRateHz === "number") {
     out.lfoRateHz = sp.lfoRateHz;
   }
+  if (typeof sp.eqLowDb === "number") {
+    out.eqLowDb = sp.eqLowDb;
+  }
+  if (typeof sp.eqMidDb === "number") {
+    out.eqMidDb = sp.eqMidDb;
+  }
+  if (typeof sp.eqHighDb === "number") {
+    out.eqHighDb = sp.eqHighDb;
+  }
+  if (sp.masteringProfile) {
+    out.masteringProfile = sp.masteringProfile;
+  }
+  if (typeof sp.transposeSemitones === "number") {
+    out.transposeSemitones = Math.trunc(sp.transposeSemitones);
+  }
+  if (sp.timeSignature) {
+    out.timeSignature = sp.timeSignature;
+  }
+  if (typeof sp.harmonicContrast === "boolean") {
+    out.harmonicContrast = sp.harmonicContrast;
+  }
+  if (typeof sp.drumFills === "boolean") {
+    out.drumFills = sp.drumFills;
+  }
+  if (sp.melodyEvolution) {
+    out.melodyEvolution = sp.melodyEvolution;
+  }
+  if (typeof sp.arpFollowChords === "boolean") {
+    out.arpFollowChords = sp.arpFollowChords;
+  }
+  if (typeof sp.bassGlide === "boolean") {
+    out.bassGlide = sp.bassGlide;
+  }
+  if (sp.guitarTone === "crunch-rock" || sp.guitarTone === "clean") {
+    out.guitarTone = sp.guitarTone;
+  }
 
   return out;
 }
@@ -111,14 +147,19 @@ function sanitizeDocId(rawId: string, prefix: string): string {
   return cleaned || `${prefix}-${Date.now()}`;
 }
 
+const syncedProfileKeys = new Set<string>();
+
 export async function upsertUserProfile(user: User): Promise<void> {
   if (!user.uid || !user.emailVerified) return;
   const path = `users/${user.uid}`;
+  const safeName = (user.displayName || user.email?.split("@")[0] || "Musico")
+    .trim()
+    .slice(0, 80);
+  const safeEmail = (user.email || "user@local.invalid").trim().slice(0, 160);
+  const cacheKey = `${user.uid}:${safeName}:${safeEmail}`;
+  if (syncedProfileKeys.has(cacheKey)) return;
+
   try {
-    const safeName = (user.displayName || user.email?.split("@")[0] || "Musico")
-      .trim()
-      .slice(0, 80);
-    const safeEmail = (user.email || "user@local.invalid").trim().slice(0, 160);
     await setDoc(
       doc(db, "users", user.uid),
       {
@@ -129,6 +170,7 @@ export async function upsertUserProfile(user: User): Promise<void> {
       },
       { merge: true }
     );
+    syncedProfileKeys.add(cacheKey);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -197,6 +239,7 @@ export async function fetchUserCloudTracks(
         synthParams,
         coverSeed:
           typeof data.coverSeed === "number" ? data.coverSeed : undefined,
+        isFavorite: data.isFavorite === true,
         syncedInCloud: true,
         cachedInDb: false,
         createdAt:
@@ -212,7 +255,8 @@ export async function fetchUserCloudTracks(
 
 export async function saveCloudTrack(
   uid: string,
-  track: GeneratedTrack
+  track: GeneratedTrack,
+  options?: { knownExists?: boolean }
 ): Promise<GeneratedTrack> {
   const docId = sanitizeDocId(track.id, "track");
   const path = `users/${uid}/tracks/${docId}`;
@@ -232,12 +276,19 @@ export async function saveCloudTrack(
 
   try {
     const ref = doc(db, "users", uid, "tracks", docId);
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
+    const shouldUpdate =
+      options?.knownExists === true
+        ? true
+        : options?.knownExists === false
+          ? false
+          : (await getDoc(ref)).exists();
+
+    if (shouldUpdate) {
       await updateDoc(ref, {
         title: safeTitle,
         description: safeDesc,
         coverSeed,
+        isFavorite: Boolean(track.isFavorite),
         synthParams: sp,
         updatedAt: serverTimestamp(),
       });
@@ -259,6 +310,7 @@ export async function saveCloudTrack(
         savingsPercent: Math.min(100, Math.max(0, track.savingsPercent || 0)),
         createdAtLabel: (track.createdAt || "Agora").slice(0, 32),
         coverSeed,
+        isFavorite: Boolean(track.isFavorite),
         synthParams: sp,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -269,8 +321,69 @@ export async function saveCloudTrack(
       id: docId,
       ownerId: uid,
       coverSeed,
+      isFavorite: Boolean(track.isFavorite),
       syncedInCloud: true,
     };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateCloudTrackMetadata(
+  uid: string,
+  track: GeneratedTrack,
+  patch: { title?: string; isFavorite?: boolean }
+): Promise<GeneratedTrack> {
+  const docId = sanitizeDocId(track.id, "track");
+  const path = `users/${uid}/tracks/${docId}`;
+  const nextTitle =
+    patch.title !== undefined
+      ? (patch.title.trim() || track.title || "Minha Música").slice(0, 80)
+      : track.title;
+  const nextFavorite =
+    patch.isFavorite !== undefined ? patch.isFavorite : Boolean(track.isFavorite);
+  const updatedTrack: GeneratedTrack = {
+    ...track,
+    id: docId,
+    ownerId: uid,
+    title: nextTitle,
+    isFavorite: nextFavorite,
+    syncedInCloud: true,
+  };
+
+  try {
+    const ref = doc(db, "users", uid, "tracks", docId);
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.title !== undefined) {
+      updatePayload.title = nextTitle;
+    }
+    if (patch.isFavorite !== undefined) {
+      updatePayload.isFavorite = nextFavorite;
+    }
+
+    if (track.syncedInCloud) {
+      try {
+        await updateDoc(ref, updatePayload);
+        return updatedTrack;
+      } catch (err) {
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code?: unknown }).code)
+            : "";
+        if (code !== "not-found") {
+          throw err;
+        }
+      }
+    }
+
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      return await saveCloudTrack(uid, updatedTrack, { knownExists: false });
+    }
+    await updateDoc(ref, updatePayload);
+    return updatedTrack;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -321,7 +434,8 @@ export async function fetchUserCloudPresets(
 
 export async function saveCloudPreset(
   uid: string,
-  preset: CustomSynthPreset
+  preset: CustomSynthPreset,
+  options?: { knownExists?: boolean }
 ): Promise<CustomSynthPreset> {
   const docId = sanitizeDocId(preset.id, "preset");
   const path = `users/${uid}/presets/${docId}`;
@@ -330,8 +444,14 @@ export async function saveCloudPreset(
 
   try {
     const ref = doc(db, "users", uid, "presets", docId);
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
+    const shouldUpdate =
+      options?.knownExists === true
+        ? true
+        : options?.knownExists === false
+          ? false
+          : (await getDoc(ref)).exists();
+
+    if (shouldUpdate) {
       await updateDoc(ref, {
         name: safeName,
         synthParams: sp,

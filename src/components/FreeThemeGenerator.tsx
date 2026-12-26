@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   Dices,
   Loader2,
@@ -21,7 +21,10 @@ import {
 } from "../audio/solarisSynthEngine";
 import {
   ARRANGEMENT_STRUCTURES,
+  CHORD_PROGRESSIONS,
+  formatTransposeLabel,
   RHYTHM_STYLES,
+  SYNTH_TIMBRES,
   THEME_PRESETS,
 } from "../data/presets";
 import {
@@ -31,6 +34,11 @@ import {
   SynthParams,
 } from "../types/solaris";
 import { TrackCoverArt } from "./TrackCoverArt";
+
+const RHYTHM_NAME_MAP = new Map(RHYTHM_STYLES.map((r) => [r.id, r.name]));
+const TIMBRE_NAME_MAP = new Map(SYNTH_TIMBRES.map((t) => [t.id, t.name]));
+const STRUCTURE_NAME_MAP = new Map(ARRANGEMENT_STRUCTURES.map((s) => [s.id, s.name]));
+const PRESET_BY_ID = new Map(THEME_PRESETS.map((p) => [p.id, p]));
 
 export interface RemixDraftSeed {
   title: string;
@@ -49,13 +57,18 @@ const PRESET_MOOD_HINTS: Record<string, string> = {
   "acustico-relaxante": "Clima calmo e relaxante · Piano, violão e Lo-Fi",
   "automacao-industrial": "Estilo Factorio · Espacial mecânico e hipnótico",
   "fabrica-noturna": "Estilo Factorio · Industrial sombrio e metálico",
+  "bossa-solar-rhodes": "Bossa Nova leve · Rhodes, violão e flauta",
+  "valsa-catedral-metais": "Compasso 3/4 · Metais épicos e contraste de ponte",
+  "trap-sideral-coro": "Trap / Sub-808 com glide · Coro vocal etéreo",
+  "hard-rock-classico": "Anos 80 · Guitarra crunch, baixo e bateria rock",
 };
 
 const QUICK_PROMPT_EXAMPLES = [
+  "Hard Rock anos 80 estilo Danzig com guitarra crunch e bateria pesada",
   "Estilo Factorio industrial espacial com arpejo mecânico",
-  "Eletrônica synthwave animada com baixo e flauta",
-  "Calma e emocionante com piano, violino e flauta",
-  "Música animada e metálica com sons frenéticos",
+  "Bossa nova solar com Rhodes, violão e flauta",
+  "Valsa épica em 3/4 com metais, coro e contraste harmônico",
+  "Trap sombrio com 808 deslizante (glide) e coro etéreo",
 ];
 
 interface FreeThemeGeneratorProps {
@@ -138,34 +151,38 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
     );
   }, [remixDraft]);
 
-  const activeInstruments: string[] = [];
-  if (synthParams.pianoGain > 0.02 && isInstrumentAudible("piano", synthParams))
-    activeInstruments.push("Piano");
-  if (synthParams.violinGain > 0.02 && isInstrumentAudible("violin", synthParams))
-    activeInstruments.push("Violino");
-  if (synthParams.fluteGain > 0.02 && isInstrumentAudible("flute", synthParams))
-    activeInstruments.push("Flauta");
-  if (
-    synthParams.acousticGuitarGain > 0.02 &&
-    isInstrumentAudible("acousticGuitar", synthParams)
-  )
-    activeInstruments.push("Violão");
-  if (synthParams.guitarGain > 0.02 && isInstrumentAudible("guitar", synthParams))
-    activeInstruments.push("Guitarra Limpa");
-  if (synthParams.bassGain > 0.02 && isInstrumentAudible("bass", synthParams))
-    activeInstruments.push("Baixo");
-  if (synthParams.drumsGain > 0.02 && isInstrumentAudible("drums", synthParams))
-    activeInstruments.push("Bateria");
-  if (synthParams.synthPadMix > 0.02 && isInstrumentAudible("pad", synthParams))
-    activeInstruments.push("Sintetizador");
+  const activeInstruments = useMemo(() => {
+    const list: string[] = [];
+    if (synthParams.pianoGain > 0.02 && isInstrumentAudible("piano", synthParams))
+      list.push("Piano");
+    if (synthParams.violinGain > 0.02 && isInstrumentAudible("violin", synthParams))
+      list.push("Violino");
+    if (synthParams.fluteGain > 0.02 && isInstrumentAudible("flute", synthParams))
+      list.push("Flauta");
+    if (
+      synthParams.acousticGuitarGain > 0.02 &&
+      isInstrumentAudible("acousticGuitar", synthParams)
+    )
+      list.push("Violão");
+    if (synthParams.guitarGain > 0.02 && isInstrumentAudible("guitar", synthParams))
+      list.push("Guitarra Limpa");
+    if (synthParams.bassGain > 0.02 && isInstrumentAudible("bass", synthParams))
+      list.push("Baixo");
+    if (synthParams.drumsGain > 0.02 && isInstrumentAudible("drums", synthParams))
+      list.push("Bateria");
+    if (synthParams.synthPadMix > 0.02 && isInstrumentAudible("pad", synthParams))
+      list.push("Sintetizador");
+    return list;
+  }, [synthParams]);
 
   const activeRhythmLabel =
-    RHYTHM_STYLES.find((r) => r.id === synthParams.rhythmStyle)?.name ??
-    "Rock Limpo";
+    RHYTHM_NAME_MAP.get(synthParams.rhythmStyle) ?? "Rock Limpo";
+  const activeTimbreLabel =
+    TIMBRE_NAME_MAP.get(synthParams.synthTimbre) ?? "Cordas Analógicas";
+  const activeMeterLabel = synthParams.timeSignature ?? "4/4";
   const activeStructureLabel =
-    ARRANGEMENT_STRUCTURES.find(
-      (s) => s.id === (synthParams.arrangementStructure ?? "crescendo")
-    )?.name ?? "Crescente";
+    STRUCTURE_NAME_MAP.get(synthParams.arrangementStructure ?? "crescendo") ??
+    "Crescente";
 
   const commitInterpretation = (
     result: PromptInterpretation,
@@ -327,7 +344,7 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
   };
 
   const handleSelectPreset = (presetId: string) => {
-    const found = THEME_PRESETS.find((p) => p.id === presetId);
+    const found = PRESET_BY_ID.get(presetId);
     if (!found) return;
     setSelectedPresetId(found.id);
     setPromptFeedback(null);
@@ -629,8 +646,8 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
             Descreva ou escolha um clima
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Digite sua ideia na caixa acima ou clique em um dos 6 estilos
-            prontos abaixo.
+            Digite sua ideia na caixa acima ou clique em um dos{" "}
+            {THEME_PRESETS.length} estilos prontos abaixo.
           </p>
         </div>
 
@@ -645,8 +662,8 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
             <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Ligue instrumentos, escolha entre 8 escalas harmônicas e controle a
-            densidade das notas.
+            Ligue instrumentos, escolha entre {CHORD_PROGRESSIONS.length} escalas
+            harmônicas, compassos e timbre.
           </p>
         </button>
 
@@ -771,10 +788,27 @@ export const FreeThemeGenerator = memo(function FreeThemeGenerator({
                 </span>
               </div>
               <div className="text-slate-400">
-                Ritmo ativo:{" "}
+                Ritmo:{" "}
                 <span className="text-sky-300 font-medium">
                   {activeRhythmLabel}
                 </span>{" "}
+                · Timbre:{" "}
+                <span className="text-amber-300 font-medium">
+                  {activeTimbreLabel}
+                </span>{" "}
+                · Compasso:{" "}
+                <span className="text-slate-200 font-mono font-medium">
+                  {activeMeterLabel}
+                </span>
+                {(synthParams.transposeSemitones ?? 0) !== 0 && (
+                  <>
+                    {" "}
+                    · Tom:{" "}
+                    <span className="text-sky-300 font-mono font-medium">
+                      {formatTransposeLabel(synthParams.transposeSemitones)}
+                    </span>
+                  </>
+                )}{" "}
                 · Estrutura:{" "}
                 <span className="text-amber-300 font-medium">
                   {activeStructureLabel}

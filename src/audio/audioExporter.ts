@@ -1,9 +1,7 @@
-import { ArrayBufferTarget, Muxer } from "webm-muxer";
 import { AudioExportFormat, ExportMode, SynthParams } from "../types/solaris";
 import {
   OptimizeAudioOptions,
   encodePcmToFlacArrayBuffer,
-  encodePcmToMp3ArrayBufferAsync,
   encodePcmToWavArrayBuffer,
   optimizeRawAudio,
   quantizeFloatToPcm16,
@@ -114,6 +112,7 @@ function sendWorkerRequest(
     exportFormat?: AudioExportFormat;
     synthParams?: SynthParams;
     targetDurationSeconds?: number;
+    omitFloatBuffers?: boolean;
   }
 ): Promise<Extract<AudioExportWorkerResponse, { ok: true }> | null> {
   const id = nextWorkerJobId++;
@@ -141,6 +140,7 @@ function sendWorkerRequest(
       exportFormat: extra?.exportFormat,
       synthParams: extra?.synthParams,
       targetDurationSeconds: extra?.targetDurationSeconds,
+      omitFloatBuffers: extra?.omitFloatBuffers,
     };
 
     try {
@@ -269,7 +269,8 @@ export async function renderAndPackageInWorker(
   synthParams: SynthParams,
   targetDurationSeconds: number,
   exportMode: ExportMode,
-  exportFormat: "mp3" | "flac" | "wav"
+  exportFormat: "mp3" | "flac" | "wav",
+  options?: { omitFloatBuffers?: boolean }
 ): Promise<{
   blob: Blob;
   audioUrl: string;
@@ -293,6 +294,7 @@ export async function renderAndPackageInWorker(
     exportFormat === "mp3" ? 35000 : 28000,
     Math.min(135000, Math.round(targetDurationSeconds * perSecondBudget))
   );
+  const omitFloatBuffers = Boolean(options?.omitFloatBuffers);
   const res = await sendWorkerRequest(
     worker,
     "render-and-encode",
@@ -306,9 +308,13 @@ export async function renderAndPackageInWorker(
       exportFormat,
       synthParams,
       targetDurationSeconds,
+      omitFloatBuffers,
     }
   );
-  if (!res?.encodedBuffer || !res.leftFloatBuffer || !res.rightFloatBuffer) {
+  if (
+    !res?.encodedBuffer ||
+    (!omitFloatBuffers && (!res.leftFloatBuffer || !res.rightFloatBuffer))
+  ) {
     return null;
   }
 
@@ -353,8 +359,8 @@ export async function renderAndPackageInWorker(
     fileExtension,
     mimeType,
     engineLabel,
-    left: new Float32Array(res.leftFloatBuffer),
-    right: new Float32Array(res.rightFloatBuffer),
+    left: res.leftFloatBuffer ? new Float32Array(res.leftFloatBuffer) : new Float32Array(0),
+    right: res.rightFloatBuffer ? new Float32Array(res.rightFloatBuffer) : new Float32Array(0),
     sampleRate: res.sampleRate,
   };
 }
@@ -388,7 +394,7 @@ export async function encodePcmToMp3Blob(
   rightPcm16: Int16Array,
   sampleRate: number
 ): Promise<Blob> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const { encodePcmToMp3ArrayBufferAsync } = await import("./mp3Encoding");
   const buffer = await encodePcmToMp3ArrayBufferAsync(
     leftPcm16,
     rightPcm16,
@@ -514,7 +520,10 @@ export async function encodePcmToOpusWebmBlob(
       return null;
     }
 
-    const resampled = await resampleTo48k(leftFloat, rightFloat, sourceSampleRate);
+    const [resampled, { ArrayBufferTarget, Muxer }] = await Promise.all([
+      resampleTo48k(leftFloat, rightFloat, sourceSampleRate),
+      import("webm-muxer"),
+    ]);
     const target = new ArrayBufferTarget();
     const muxer = new Muxer({
       target,

@@ -84,7 +84,16 @@
         },
         "timbre": {
           "type": "string",
-          "enum": ["analog-strings", "fm-bells", "space-organ", "orbital-bass"],
+          "enum": [
+            "analog-strings",
+            "fm-bells",
+            "space-organ",
+            "orbital-bass",
+            "epic-brass",
+            "vocal-choir",
+            "electric-rhodes",
+            "kalimba-harp"
+          ],
           "description": "Timbre principal do sintetizador."
         },
         "format": {
@@ -116,9 +125,13 @@
           "type": "integer",
           "description": "Semente numérica da arte de capa exclusiva."
         },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Marcação de faixa favorita na galeria do usuário."
+        },
         "synthParams": {
           "type": "object",
-          "description": "Mapa nativo com parâmetros, efeitos criativos (delay/drive/LFO), seções e grades de 16 passos (bateria, melodia, baixo)."
+          "description": "Mapa nativo com parâmetros, compasso, transposição, contraste harmônico, viradas, evolução melódica, EQ de 3 bandas, perfil de masterização, efeitos criativos, seções e grades de 16 passos."
         },
         "createdAt": {
           "type": "string",

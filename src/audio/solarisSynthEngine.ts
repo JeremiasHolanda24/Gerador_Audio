@@ -1,7 +1,13 @@
 import {
   buildMelodySequence,
   CHORD_PROGRESSIONS,
+  clampTransposeSemitones,
   DEFAULT_SYNTH_PARAMS,
+  getChordForBar,
+  getSectionPitchMultiplier,
+  getTimeSignatureSpec,
+  pickArpNoteFreq,
+  pickEvolvingScaleNote,
 } from "../data/presets";
 import {
   ArrangementSectionId,
@@ -10,13 +16,17 @@ import {
   AudioExportFormat,
   CustomDrumPattern,
   ExportMode,
+  GuitarTone,
+  MasteringProfileId,
   MelodyDensity,
+  MelodyEvolutionMode,
   PreviewInstrumentId,
   RhythmStyle,
   SectionTimelineMap,
   StudioFinish,
   SynthParams,
   SynthTimbreId,
+  TimeSignatureId,
 } from "../types/solaris";
 import {
   OptimizedExportResult,
@@ -24,13 +34,8 @@ import {
   renderAndPackageInWorker,
   renderPcmInWorker,
 } from "./audioExporter";
-import {
-  PureJsDrumHitId,
-  createAudioBufferFromStereoPcm,
-  renderPureJsPcmMix,
-  synthesizePureJsDrumHitPcm,
-} from "./pureJsTrackRenderer";
-import { ZipEntryInput, buildUncompressedZipBlob } from "./zipBuilder";
+import { PureJsDrumHitId, synthesizePureJsDrumHitPcm } from "./pureJsDrumSynth";
+import type { ZipEntryInput } from "./zipBuilder";
 
 export type ArrangementSection = "A" | "B" | "climax" | "bridge";
 
@@ -82,17 +87,37 @@ const VALID_TIMBRES: SynthTimbreId[] = [
   "fm-bells",
   "space-organ",
   "orbital-bass",
+  "epic-brass",
+  "vocal-choir",
+  "electric-rhodes",
+  "kalimba-harp",
 ];
 const VALID_RHYTHMS: RhythmStyle[] = [
   "rock",
   "electronic",
   "lofi",
   "orchestral",
+  "bossa",
+  "reggae",
+  "trap",
+  "ambient",
+];
+const VALID_TIME_SIGNATURES: TimeSignatureId[] = ["4/4", "3/4", "6/8", "5/4"];
+const VALID_MELODY_EVOLUTIONS: MelodyEvolutionMode[] = [
+  "static",
+  "call-response",
+  "improvised",
 ];
 const VALID_FINISHES: StudioFinish[] = [
   "clean-studio",
   "deep-space",
   "retro-lofi",
+];
+const VALID_MASTERING_PROFILES: MasteringProfileId[] = [
+  "clean",
+  "industrial-weight",
+  "cinema-epic",
+  "lofi-tape",
 ];
 const VALID_STRUCTURES: ArrangementStructure[] = [
   "crescendo",
@@ -259,6 +284,50 @@ export function sanitizeEngineParams(
     driveAmount: finiteNum(src.driveAmount, DEFAULT_SYNTH_PARAMS.driveAmount ?? 0, 0, 1),
     lfoDepth: finiteNum(src.lfoDepth, DEFAULT_SYNTH_PARAMS.lfoDepth ?? 0.28, 0, 1),
     lfoRateHz: finiteNum(src.lfoRateHz, DEFAULT_SYNTH_PARAMS.lfoRateHz ?? 0.15, 0.08, 8),
+    eqLowDb: finiteNum(src.eqLowDb, DEFAULT_SYNTH_PARAMS.eqLowDb ?? 0, -12, 12),
+    eqMidDb: finiteNum(src.eqMidDb, DEFAULT_SYNTH_PARAMS.eqMidDb ?? 0, -12, 12),
+    eqHighDb: finiteNum(src.eqHighDb, DEFAULT_SYNTH_PARAMS.eqHighDb ?? 0, -12, 12),
+    masteringProfile: VALID_MASTERING_PROFILES.includes(
+      src.masteringProfile as MasteringProfileId
+    )
+      ? (src.masteringProfile as MasteringProfileId)
+      : (DEFAULT_SYNTH_PARAMS.masteringProfile ?? "clean"),
+    transposeSemitones: clampTransposeSemitones(
+      finiteNum(
+        src.transposeSemitones,
+        DEFAULT_SYNTH_PARAMS.transposeSemitones ?? 0,
+        -6,
+        6
+      )
+    ),
+    timeSignature: VALID_TIME_SIGNATURES.includes(
+      src.timeSignature as TimeSignatureId
+    )
+      ? (src.timeSignature as TimeSignatureId)
+      : (DEFAULT_SYNTH_PARAMS.timeSignature ?? "4/4"),
+    harmonicContrast:
+      typeof src.harmonicContrast === "boolean"
+        ? src.harmonicContrast
+        : (DEFAULT_SYNTH_PARAMS.harmonicContrast ?? false),
+    drumFills:
+      typeof src.drumFills === "boolean"
+        ? src.drumFills
+        : (DEFAULT_SYNTH_PARAMS.drumFills ?? true),
+    melodyEvolution: VALID_MELODY_EVOLUTIONS.includes(
+      src.melodyEvolution as MelodyEvolutionMode
+    )
+      ? (src.melodyEvolution as MelodyEvolutionMode)
+      : (DEFAULT_SYNTH_PARAMS.melodyEvolution ?? "call-response"),
+    arpFollowChords:
+      typeof src.arpFollowChords === "boolean"
+        ? src.arpFollowChords
+        : (DEFAULT_SYNTH_PARAMS.arpFollowChords ?? false),
+    bassGlide:
+      typeof src.bassGlide === "boolean"
+        ? src.bassGlide
+        : (DEFAULT_SYNTH_PARAMS.bassGlide ?? false),
+    guitarTone:
+      src.guitarTone === "crunch-rock" ? "crunch-rock" : "clean",
     mutedInstruments: filterInstrumentIds(src.mutedInstruments),
     soloedInstruments: filterInstrumentIds(src.soloedInstruments),
   };
@@ -391,6 +460,10 @@ interface CachedWaveBank {
   pianoTone: PeriodicWave;
   fluteTone: PeriodicWave;
   bassTone: PeriodicWave;
+  epicBrass: PeriodicWave;
+  vocalChoir: PeriodicWave;
+  electricRhodes: PeriodicWave;
+  kalimbaHarp: PeriodicWave;
 }
 
 const WAVE_BANK_CACHE = new WeakMap<BaseAudioContext, CachedWaveBank>();
@@ -426,6 +499,10 @@ function getWaveBank(ctx: BaseAudioContext): CachedWaveBank {
     pianoTone: buildWave([0, 1.0, 0.48, 0.22, 0.11, 0.055, 0.025]),
     fluteTone: buildWave([0, 1.0, 0.13]),
     bassTone: buildWave([0, 1.0, 0.32, 0.08]),
+    epicBrass: buildWave([0, 1.0, 0.88, 0.72, 0.54, 0.38, 0.24, 0.14, 0.07]),
+    vocalChoir: buildWave([0, 1.0, 0.44, 0.56, 0.2, 0.34, 0.11, 0.05]),
+    electricRhodes: buildWave([0, 1.0, 0.26, 0.09, 0.04, 0.02]),
+    kalimbaHarp: buildWave([0, 1.0, 0.18, 0.05, 0.14, 0.03]),
   };
 
   WAVE_BANK_CACHE.set(ctx, bank);
@@ -717,40 +794,96 @@ function createPanRouter(
   };
 }
 
+interface TimbreVoiceProfile {
+  primaryWave: keyof CachedWaveBank | "sine" | "triangle";
+  secondaryWave: keyof CachedWaveBank | "sine" | "triangle";
+  detuneSpread: number;
+  subMult: number;
+  voiceGain: number;
+}
+
 function getTimbreWaveforms(
   timbre: SynthTimbreId,
   voiceIndex: number
-): { primary: OscillatorType; secondary: OscillatorType; detuneSpread: number; subMult: number } {
+): TimbreVoiceProfile {
   switch (timbre) {
     case "fm-bells":
       return {
-        primary: "sine",
-        secondary: "triangle",
+        primaryWave: "sine",
+        secondaryWave: "triangle",
         detuneSpread: 4,
         subMult: 2,
+        voiceGain: 0.09,
       };
     case "space-organ":
       return {
-        primary: voiceIndex % 2 === 0 ? "triangle" : "square",
-        secondary: "sine",
+        primaryWave: voiceIndex % 2 === 0 ? "triangle" : "warmOrgan",
+        secondaryWave: "sine",
         detuneSpread: 5,
         subMult: 1.5,
+        voiceGain: 0.12,
       };
     case "orbital-bass":
       return {
-        primary: "sawtooth",
-        secondary: "sawtooth",
+        primaryWave: "warmSaw",
+        secondaryWave: "warmSaw",
         detuneSpread: 11,
         subMult: 0.5,
+        voiceGain: 0.12,
+      };
+    case "epic-brass":
+      return {
+        primaryWave: "epicBrass",
+        secondaryWave: "warmSaw",
+        detuneSpread: 9,
+        subMult: 1,
+        voiceGain: 0.115,
+      };
+    case "vocal-choir":
+      return {
+        primaryWave: "vocalChoir",
+        secondaryWave: "triangle",
+        detuneSpread: 12,
+        subMult: 1,
+        voiceGain: 0.125,
+      };
+    case "electric-rhodes":
+      return {
+        primaryWave: "electricRhodes",
+        secondaryWave: "sine",
+        detuneSpread: 5,
+        subMult: 2,
+        voiceGain: 0.12,
+      };
+    case "kalimba-harp":
+      return {
+        primaryWave: "kalimbaHarp",
+        secondaryWave: "triangle",
+        detuneSpread: 4,
+        subMult: 2,
+        voiceGain: 0.115,
       };
     case "analog-strings":
     default:
       return {
-        primary: voiceIndex % 2 === 0 ? "sawtooth" : "triangle",
-        secondary: "triangle",
+        primaryWave: voiceIndex % 2 === 0 ? "warmSaw" : "triangle",
+        secondaryWave: "triangle",
         detuneSpread: 8,
         subMult: 1,
+        voiceGain: 0.12,
       };
+  }
+}
+
+function applyOscWaveSelection(
+  osc: OscillatorNode,
+  waveBank: CachedWaveBank,
+  selection: keyof CachedWaveBank | "sine" | "triangle"
+): void {
+  if (selection === "sine" || selection === "triangle") {
+    osc.type = selection;
+  } else {
+    osc.setPeriodicWave(waveBank[selection]);
   }
 }
 
@@ -776,26 +909,7 @@ function createDrumNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   return buffer;
 }
 
-type DrumHitId =
-  | "rock-kick"
-  | "rock-snare"
-  | "rock-snare-fill"
-  | "rock-snare-ghost"
-  | "elec-kick"
-  | "elec-clap"
-  | "lofi-kick"
-  | "lofi-snare"
-  | "lofi-ghost"
-  | "orch-timp-a"
-  | "orch-timp-b"
-  | "orch-cym"
-  | "orch-roll"
-  | "hat-elec-open"
-  | "hat-elec-closed"
-  | "hat-lofi"
-  | "hat-rock-down"
-  | "hat-rock-up"
-  | "hat-rock-crash";
+type DrumHitId = PureJsDrumHitId;
 
 interface PreRenderedDrumKit {
   hits: Record<DrumHitId, AudioBuffer>;
@@ -828,10 +942,21 @@ function getPreRenderedDrumKit(ctx: BaseAudioContext): PreRenderedDrumKit {
     "hat-rock-down",
     "hat-rock-up",
     "hat-rock-crash",
+    "bossa-kick",
+    "bossa-rim",
+    "bossa-shaker",
+    "reggae-kick",
+    "reggae-rim",
+    "trap-808",
+    "trap-clap",
+    "trap-hat",
+    "ambient-brush",
+    "fill-tom-hi",
+    "fill-tom-lo",
   ];
   const hits = {} as Record<DrumHitId, AudioBuffer>;
   for (const id of ids) {
-    const pcm = synthesizePureJsDrumHitPcm(id as PureJsDrumHitId, sr);
+    const pcm = synthesizePureJsDrumHitPcm(id, sr);
     const buf = ctx.createBuffer(1, pcm.length, sr);
     buf.copyToChannel(pcm, 0);
     hits[id] = buf;
@@ -861,42 +986,120 @@ function playDrumHitBuffer(
   src.start(time);
 }
 
-function createRockGuitarAmpChain(
-  ctx: BaseAudioContext,
-  destination: AudioNode
-): AudioNode {
-  const input = ctx.createGain();
-  input.gain.value = 0.85;
+const ROCK_GUITAR_AMP_CURVES = new Map<GuitarTone, Float32Array<ArrayBuffer>>();
 
+function getRockGuitarAmpCurve(tone: GuitarTone): Float32Array<ArrayBuffer> {
+  const existing = ROCK_GUITAR_AMP_CURVES.get(tone);
+  if (existing) return existing;
+
+  const samples = 1025;
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  if (tone === "crunch-rock") {
+    const drive = 5.4;
+    const norm = Math.tanh(drive);
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / (samples - 1) - 1;
+      const asym = x * drive + 0.14 * x * x * drive;
+      curve[i] = Math.tanh(asym) / norm;
+    }
+  } else {
+    for (let i = 0; i < samples; i++) {
+      curve[i] = (i * 2) / (samples - 1) - 1;
+    }
+  }
+  ROCK_GUITAR_AMP_CURVES.set(tone, curve);
+  return curve;
+}
+
+interface RockGuitarAmpControls {
+  input: GainNode;
+  shaper: WaveShaperNode;
+  bodyWarmth: BiquadFilterNode;
+  clarity: BiquadFilterNode;
+  cabLowpass: BiquadFilterNode;
+  outTrim: GainNode;
+}
+
+function applyRockGuitarAmpTone(
+  controls: RockGuitarAmpControls,
+  tone: GuitarTone,
+  now?: number
+): void {
+  const isCrunch = tone === "crunch-rock";
+  controls.shaper.oversample = isCrunch ? "2x" : "none";
+  controls.shaper.curve = getRockGuitarAmpCurve(tone);
+  if (now !== undefined) {
+    controls.input.gain.setTargetAtTime(isCrunch ? 1.15 : 0.85, now, 0.05);
+    controls.bodyWarmth.gain.setTargetAtTime(isCrunch ? 2.6 : 1.8, now, 0.05);
+    controls.clarity.frequency.setTargetAtTime(isCrunch ? 1320 : 1400, now, 0.05);
+    controls.clarity.Q.setTargetAtTime(isCrunch ? 0.95 : 0.8, now, 0.05);
+    controls.clarity.gain.setTargetAtTime(isCrunch ? 3.8 : 1.5, now, 0.05);
+    controls.cabLowpass.frequency.setTargetAtTime(isCrunch ? 3350 : 3100, now, 0.05);
+    controls.cabLowpass.Q.setTargetAtTime(isCrunch ? 0.78 : 0.65, now, 0.05);
+    controls.outTrim.gain.setTargetAtTime(isCrunch ? 0.74 : 1.0, now, 0.05);
+  } else {
+    controls.input.gain.value = isCrunch ? 1.15 : 0.85;
+    controls.bodyWarmth.gain.value = isCrunch ? 2.6 : 1.8;
+    controls.clarity.frequency.value = isCrunch ? 1320 : 1400;
+    controls.clarity.Q.value = isCrunch ? 0.95 : 0.8;
+    controls.clarity.gain.value = isCrunch ? 3.8 : 1.5;
+    controls.cabLowpass.frequency.value = isCrunch ? 3350 : 3100;
+    controls.cabLowpass.Q.value = isCrunch ? 0.78 : 0.65;
+    controls.outTrim.gain.value = isCrunch ? 0.74 : 1.0;
+  }
+}
+
+function createControllableRockGuitarAmpChain(
+  ctx: BaseAudioContext,
+  destination: AudioNode,
+  guitarTone: GuitarTone = "clean"
+): RockGuitarAmpControls {
+  const input = ctx.createGain();
   const preHighpass = ctx.createBiquadFilter();
   preHighpass.type = "highpass";
-  preHighpass.frequency.value = 95;
+  preHighpass.frequency.value = 98;
+
+  const shaper = ctx.createWaveShaper();
 
   const bodyWarmth = ctx.createBiquadFilter();
   bodyWarmth.type = "lowshelf";
-  bodyWarmth.frequency.value = 190;
-  bodyWarmth.gain.value = 1.8;
+  bodyWarmth.frequency.value = 185;
 
-  const cleanClarity = ctx.createBiquadFilter();
-  cleanClarity.type = "peaking";
-  cleanClarity.frequency.value = 1400;
-  cleanClarity.Q.value = 0.8;
-  cleanClarity.gain.value = 1.5;
+  const clarity = ctx.createBiquadFilter();
+  clarity.type = "peaking";
 
-  // Smooth studio clean cabinet roll-off without any distortion or harsh upper buzz
   const cabLowpass = ctx.createBiquadFilter();
   cabLowpass.type = "lowpass";
-  cabLowpass.frequency.value = 3100;
-  cabLowpass.Q.value = 0.65;
+
+  const outTrim = ctx.createGain();
 
   input
     .connect(preHighpass)
+    .connect(shaper)
     .connect(bodyWarmth)
-    .connect(cleanClarity)
+    .connect(clarity)
     .connect(cabLowpass)
+    .connect(outTrim)
     .connect(destination);
 
-  return input;
+  const controls: RockGuitarAmpControls = {
+    input,
+    shaper,
+    bodyWarmth,
+    clarity,
+    cabLowpass,
+    outTrim,
+  };
+  applyRockGuitarAmpTone(controls, guitarTone);
+  return controls;
+}
+
+function createRockGuitarAmpChain(
+  ctx: BaseAudioContext,
+  destination: AudioNode,
+  guitarTone: GuitarTone = "clean"
+): AudioNode {
+  return createControllableRockGuitarAmpChain(ctx, destination, guitarTone).input;
 }
 
 function normalizeGuitarRegister(
@@ -1035,26 +1238,40 @@ function scheduleBassNote(
   destination: AudioNode,
   rawFreq: number,
   time: number,
-  durationSec: number
+  durationSec: number,
+  options?: { prevFreq?: number; bassGlide?: boolean }
 ): void {
   const bank = getWaveBank(ctx);
   const freq = normalizeGuitarRegister(rawFreq, 46, 104);
+  const startFreq =
+    options?.prevFreq && options.prevFreq > 0
+      ? normalizeGuitarRegister(options.prevFreq, 46, 104)
+      : freq;
+  const hasGlide =
+    Boolean(options?.bassGlide) && Math.abs(freq - startFreq) > 1.2;
+
   const bassOsc = ctx.createOscillator();
   const bassFilter = ctx.createBiquadFilter();
   const env = ctx.createGain();
+  const safeDur = Math.max(0.22, durationSec);
 
   bassOsc.setPeriodicWave(bank.bassTone);
-  bassOsc.frequency.setValueAtTime(freq, time);
+  if (hasGlide) {
+    const glideDur = Math.min(0.085, safeDur * 0.35);
+    bassOsc.frequency.setValueAtTime(startFreq, time);
+    bassOsc.frequency.exponentialRampToValueAtTime(freq, time + glideDur);
+  } else {
+    bassOsc.frequency.setValueAtTime(freq, time);
+  }
 
   bassFilter.type = "lowpass";
   bassFilter.Q.value = 0.85;
   bassFilter.frequency.setValueAtTime(680, time);
   bassFilter.frequency.exponentialRampToValueAtTime(
     185,
-    time + Math.min(0.36, durationSec)
+    time + Math.min(0.36, safeDur)
   );
 
-  const safeDur = Math.max(0.22, durationSec);
   env.gain.setValueAtTime(0.0001, time);
   env.gain.exponentialRampToValueAtTime(0.48, time + 0.012);
   env.gain.exponentialRampToValueAtTime(0.3, time + safeDur * 0.45);
@@ -1158,62 +1375,143 @@ function scheduleFluteNote(
   breathNoise.stop(time + Math.min(0.24, safeDur));
 }
 
-function scheduleDrumStepForStyle(
+function scheduleDrumStep16ForStyle(
   ctx: BaseAudioContext,
   destination: AudioNode,
-  _noiseBuffer: AudioBuffer | null,
   style: RhythmStyle,
-  stepInBar: number,
+  stepInBar16: number,
   barIndex: number,
   rawTime: number,
-  section: ArrangementSection = "A"
+  section: ArrangementSection = "A",
+  stepsPerBar16 = 16,
+  drumFillsEnabled = true,
+  density: MelodyDensity = "balanced"
 ): void {
-  const step = stepInBar % 8;
+  const step16 = stepInBar16 % stepsPerBar16;
+  const isEighthBeat = step16 % 2 === 0;
+  const step = step16 >> 1;
+  const stepsPerBar8 = Math.max(4, Math.floor(stepsPerBar16 / 2));
   const barInSection = barIndex % 4;
-  // In the breathing bridge (bars 12-13), thin out busy hits while keeping pulse & bar 15 build fill
+  const kit = getPreRenderedDrumKit(ctx);
+  const secBoost =
+    section === "climax"
+      ? 1.08
+      : section === "bridge" && barInSection < 2
+        ? 0.78
+        : 1.0;
+
+  if (drumFillsEnabled && barIndex % 4 === 3 && step16 >= stepsPerBar16 - 4) {
+    const fillStep = step16 - (stepsPerBar16 - 4);
+    if (fillStep === 0) {
+      playDrumHitBuffer(
+        ctx,
+        destination,
+        kit.hits[
+          style === "bossa"
+            ? "bossa-rim"
+            : style === "trap"
+              ? "trap-clap"
+              : "fill-tom-hi"
+        ],
+        rawTime,
+        0.88 * secBoost
+      );
+    } else if (fillStep === 1 && style !== "ambient") {
+      playDrumHitBuffer(ctx, destination, kit.hits["rock-snare-fill"], rawTime, 0.78 * secBoost);
+    } else if (fillStep === 2) {
+      playDrumHitBuffer(ctx, destination, kit.hits["fill-tom-lo"], rawTime, 0.92 * secBoost);
+    } else if (fillStep === 3 && style !== "ambient") {
+      playDrumHitBuffer(
+        ctx,
+        destination,
+        kit.hits[style === "electronic" || style === "trap" ? "trap-clap" : "rock-snare-fill"],
+        rawTime,
+        0.95 * secBoost
+      );
+    }
+    return;
+  }
+
+  if (style === "trap") {
+    const midStep16 = Math.floor(stepsPerBar16 / 2);
+    if (
+      step16 === 0 ||
+      step16 === 6 ||
+      step16 === Math.max(8, midStep16 + 2) ||
+      (barIndex % 2 === 1 && step16 === stepsPerBar16 - 2)
+    ) {
+      playDrumHitBuffer(ctx, destination, kit.hits["trap-808"], rawTime, 0.85 * secBoost);
+    }
+    if (step16 === midStep16 || (stepsPerBar16 === 20 && step16 === 12)) {
+      playDrumHitBuffer(ctx, destination, kit.hits["trap-clap"], rawTime, 0.98 * secBoost);
+    }
+    if (
+      isEighthBeat ||
+      step16 === stepsPerBar16 - 5 ||
+      step16 === stepsPerBar16 - 3 ||
+      (section === "climax" && step16 >= 8)
+    ) {
+      playDrumHitBuffer(
+        ctx,
+        destination,
+        kit.hits["trap-hat"],
+        rawTime,
+        (isEighthBeat ? 0.92 : 0.62) * secBoost
+      );
+    }
+    return;
+  }
+
+  if (!isEighthBeat) return;
+  if (density === "minimal" && step % 2 === 1) return;
+
+  const mid8 = Math.floor(stepsPerBar8 / 2);
   if (
     section === "bridge" &&
     barInSection < 2 &&
     step !== 0 &&
-    step !== 4 &&
+    step !== mid8 &&
     step % 2 !== 0
   ) {
     return;
   }
 
-  const kit = getPreRenderedDrumKit(ctx);
   const swingDelay =
     step % 2 === 1
-      ? style === "lofi"
+      ? style === "lofi" || style === "bossa" || style === "reggae"
         ? 0.011
-        : style === "orchestral"
+        : style === "orchestral" || style === "ambient"
           ? 0.003
           : 0.005
       : 0;
   const time = rawTime + swingDelay;
-  const sectionVelBoost =
-    section === "climax" ? 1.08 : section === "bridge" && barInSection < 2 ? 0.78 : 1.0;
   const grooveVel =
     (step === 0
       ? 1.0
-      : step === 4
+      : step === mid8
         ? 0.94
         : step % 2 === 0
           ? 0.88
-          : 0.76) * sectionVelBoost;
+          : 0.76) * secBoost;
+
+  const isBackbeat =
+    stepsPerBar16 === 12
+      ? step === 2 || step === 4 || step === 3
+      : stepsPerBar16 === 20
+        ? step === 4 || step === 8
+        : step === 2 || step === 6;
 
   if (style === "electronic") {
     if (step % 2 === 0) {
       playDrumHitBuffer(ctx, destination, kit.hits["elec-kick"], time, 0.78 * grooveVel);
     }
-    if (step === 2 || step === 6) {
+    if (isBackbeat && !(stepsPerBar16 === 12 && step === 3)) {
       playDrumHitBuffer(ctx, destination, kit.hits["elec-clap"], time, 1);
     }
-    const isOffbeat = step % 2 === 1;
     playDrumHitBuffer(
       ctx,
       destination,
-      isOffbeat ? kit.hits["hat-elec-open"] : kit.hits["hat-elec-closed"],
+      step % 2 === 1 ? kit.hits["hat-elec-open"] : kit.hits["hat-elec-closed"],
       time,
       1
     );
@@ -1221,7 +1519,7 @@ function scheduleDrumStepForStyle(
   }
 
   if (style === "lofi") {
-    if (step === 0 || step === 3 || step === 5) {
+    if (step === 0 || step === 3 || step === mid8 + 1) {
       playDrumHitBuffer(
         ctx,
         destination,
@@ -1230,23 +1528,23 @@ function scheduleDrumStepForStyle(
         step === 3 ? 0.44 : 0.68
       );
     }
-    if (step === 2 || step === 6 || (step === 7 && barIndex % 2 === 1)) {
+    if (isBackbeat || (step === stepsPerBar8 - 1 && barIndex % 2 === 1)) {
       playDrumHitBuffer(
         ctx,
         destination,
-        step === 7 ? kit.hits["lofi-ghost"] : kit.hits["lofi-snare"],
+        step === stepsPerBar8 - 1 ? kit.hits["lofi-ghost"] : kit.hits["lofi-snare"],
         time,
         1
       );
     }
-    if (step % 2 === 0 || step === 7) {
+    if (step % 2 === 0 || step === stepsPerBar8 - 1) {
       playDrumHitBuffer(ctx, destination, kit.hits["hat-lofi"], time, 1);
     }
     return;
   }
 
   if (style === "orchestral") {
-    if (step === 0 || step === 4 || (step === 6 && barIndex % 2 === 1)) {
+    if (step === 0 || step === mid8 || (step === stepsPerBar8 - 2 && barIndex % 2 === 1)) {
       playDrumHitBuffer(
         ctx,
         destination,
@@ -1258,41 +1556,94 @@ function scheduleDrumStepForStyle(
     if (step === 0 && barIndex % 2 === 0) {
       playDrumHitBuffer(ctx, destination, kit.hits["orch-cym"], time, 1);
     }
-    if (step === 2 || step === 6) {
+    if (isBackbeat && !(stepsPerBar16 === 12 && step === 3)) {
       playDrumHitBuffer(ctx, destination, kit.hits["orch-roll"], time, 1);
     }
     return;
   }
 
-  // Clean Rock Drums using pre-rendered buffers (90% fewer nodes)
+  if (style === "bossa") {
+    if (step === 0 || step === 3 || step === mid8 || step === stepsPerBar8 - 1) {
+      playDrumHitBuffer(
+        ctx,
+        destination,
+        kit.hits["bossa-kick"],
+        time,
+        (step === 0 || step === mid8 ? 0.74 : 0.52) * grooveVel
+      );
+    }
+    if (step === 0 || step === 3 || step === 5 || (stepsPerBar8 >= 8 && step === 6)) {
+      playDrumHitBuffer(ctx, destination, kit.hits["bossa-rim"], time, 0.88 * secBoost);
+    }
+    playDrumHitBuffer(
+      ctx,
+      destination,
+      kit.hits["bossa-shaker"],
+      time,
+      step % 2 === 0 ? 0.9 : 0.65
+    );
+    return;
+  }
+
+  if (style === "reggae") {
+    if (step === mid8 || (barIndex % 2 === 1 && step === 0)) {
+      playDrumHitBuffer(ctx, destination, kit.hits["reggae-kick"], time, 0.78 * grooveVel);
+    }
+    if (isBackbeat || step === mid8) {
+      playDrumHitBuffer(ctx, destination, kit.hits["reggae-rim"], time, 0.94 * secBoost);
+    }
+    if (step % 2 === 1 || step === 0) {
+      playDrumHitBuffer(
+        ctx,
+        destination,
+        kit.hits[step % 2 === 1 ? "hat-elec-open" : "hat-lofi"],
+        time,
+        step % 2 === 1 ? 0.72 : 0.55
+      );
+    }
+    return;
+  }
+
+  if (style === "ambient") {
+    if (step === 0) {
+      playDrumHitBuffer(ctx, destination, kit.hits["bossa-kick"], time, 0.54 * grooveVel);
+    }
+    if (step === mid8 || (step === stepsPerBar8 - 1 && barIndex % 2 === 1)) {
+      playDrumHitBuffer(ctx, destination, kit.hits["ambient-brush"], time, 0.85 * secBoost);
+    }
+    if (step === 0 && barIndex % 4 === 0) {
+      playDrumHitBuffer(ctx, destination, kit.hits["orch-cym"], time, 0.55);
+    }
+    return;
+  }
+
   if (step === 0 && barIndex % 2 === 0) {
     playDrumHitBuffer(ctx, destination, kit.hits["hat-rock-crash"], time, 1);
   }
-
-  const isKick =
-    step === 0 || step === 4 || step === 3 || (step === 7 && barIndex % 2 === 1);
-  if (isKick) {
-    const kickLevel = (step === 3 || step === 7 ? 0.48 : 0.74) * grooveVel;
+  if (
+    step === 0 ||
+    step === mid8 ||
+    step === 3 ||
+    (step === stepsPerBar8 - 1 && barIndex % 2 === 1)
+  ) {
+    const kickLevel = (step === 3 || step === stepsPerBar8 - 1 ? 0.48 : 0.74) * grooveVel;
     playDrumHitBuffer(ctx, destination, kit.hits["rock-kick"], time, kickLevel);
   }
-
-  const isSnareBackbeat = step === 2 || step === 6;
-  const isSnareFill = step === 7 && barIndex % 4 === 3;
-  const isGhostSnare = step === 5 && barIndex % 2 === 1;
+  const isSnareBackbeat = stepsPerBar16 === 12 ? step === 2 || step === 4 : isBackbeat;
+  const isSnareFill = step === stepsPerBar8 - 1 && barIndex % 4 === 3;
+  const isGhostSnare = step === Math.max(1, mid8 + 1) && barIndex % 2 === 1;
   if (isSnareBackbeat || isSnareFill || isGhostSnare) {
-    const hitId = isGhostSnare
+    const hitId: DrumHitId = isGhostSnare
       ? "rock-snare-ghost"
       : isSnareFill
         ? "rock-snare-fill"
         : "rock-snare";
     playDrumHitBuffer(ctx, destination, kit.hits[hitId], time, 1);
   }
-
-  const isDownbeat = step % 2 === 0;
   playDrumHitBuffer(
     ctx,
     destination,
-    isDownbeat ? kit.hits["hat-rock-down"] : kit.hits["hat-rock-up"],
+    step % 2 === 0 ? kit.hits["hat-rock-down"] : kit.hits["hat-rock-up"],
     time,
     1
   );
@@ -1305,24 +1656,25 @@ function scheduleCustomDrumStep(
   customPattern: CustomDrumPattern,
   stepInBar16: number,
   rawTime: number,
-  section: ArrangementSection = "A"
+  section: ArrangementSection = "A",
+  stepsPerBar16 = 16
 ): void {
   const len = customPattern.kick.length === 8 ? 8 : 16;
   if (len === 8 && stepInBar16 % 2 !== 0) {
     return;
   }
-  const step = len === 8 ? (stepInBar16 >> 1) % 8 : stepInBar16 % 16;
+  const step = (len === 8 ? stepInBar16 >> 1 : stepInBar16) % len;
   const kit = getPreRenderedDrumKit(ctx);
   const isOddSub = len === 8 ? step % 2 === 1 : stepInBar16 % 2 === 1;
-  const isDownbeat = len === 8 ? step === 0 : stepInBar16 === 0;
-  const isHalfbar = len === 8 ? step === 4 : stepInBar16 === 8;
-  const isEighth = len === 8 ? step % 2 === 0 : stepInBar16 % 2 === 0;
+  const isDownbeat = stepInBar16 === 0;
+  const isHalfbar = stepInBar16 === Math.floor(stepsPerBar16 / 2);
+  const isEighth = stepInBar16 % 2 === 0;
 
   const swingDelay =
     isOddSub
-      ? style === "lofi"
+      ? style === "lofi" || style === "bossa" || style === "reggae"
         ? 0.008
-        : style === "orchestral"
+        : style === "orchestral" || style === "ambient"
           ? 0.002
           : 0.004
       : 0;
@@ -1339,7 +1691,13 @@ function scheduleCustomDrumStep(
           ? "lofi-kick"
           : style === "orchestral"
             ? "orch-timp-a"
-            : "rock-kick";
+            : style === "bossa"
+              ? "bossa-kick"
+              : style === "reggae"
+                ? "reggae-kick"
+                : style === "trap"
+                  ? "trap-808"
+                  : "rock-kick";
     playDrumHitBuffer(ctx, destination, kit.hits[kickId], time, 0.76 * grooveVel);
   }
   if (customPattern.snare[step]) {
@@ -1350,7 +1708,15 @@ function scheduleCustomDrumStep(
           ? "lofi-snare"
           : style === "orchestral"
             ? "orch-roll"
-            : "rock-snare";
+            : style === "bossa"
+              ? "bossa-rim"
+              : style === "reggae"
+                ? "reggae-rim"
+                : style === "trap"
+                  ? "trap-clap"
+                  : style === "ambient"
+                    ? "ambient-brush"
+                    : "rock-snare";
     playDrumHitBuffer(ctx, destination, kit.hits[snareId], time, 1);
   }
   if (customPattern.hat[step]) {
@@ -1361,14 +1727,14 @@ function scheduleCustomDrumStep(
           ? "hat-lofi"
           : style === "orchestral"
             ? "orch-cym"
-            : "hat-rock-down";
-    playDrumHitBuffer(
-      ctx,
-      destination,
-      kit.hits[hatId],
-      time,
-      isEighth ? 1 : 0.74
-    );
+            : style === "bossa"
+              ? "bossa-shaker"
+              : style === "trap"
+                ? "trap-hat"
+                : style === "ambient"
+                  ? "ambient-brush"
+                  : "hat-rock-down";
+    playDrumHitBuffer(ctx, destination, kit.hits[hatId], time, isEighth ? 1 : 0.74);
   }
 }
 
@@ -1645,6 +2011,75 @@ function applyStudioFinishSettings(
   }
 }
 
+function getMasteringToneSettings(profile: MasteringProfileId): {
+  lowDb: number;
+  highDb: number;
+  highFreq: number;
+  highType: BiquadFilterType;
+} {
+  if (profile === "industrial-weight") {
+    return { lowDb: 3.0, highDb: 1.8, highFreq: 2200, highType: "peaking" };
+  }
+  if (profile === "cinema-epic") {
+    return { lowDb: 2.2, highDb: 2.6, highFreq: 6500, highType: "highshelf" };
+  }
+  if (profile === "lofi-tape") {
+    return { lowDb: 1.8, highDb: -4.2, highFreq: 4200, highType: "highshelf" };
+  }
+  return { lowDb: 0, highDb: 0, highFreq: 6500, highType: "highshelf" };
+}
+
+function configureEqAndMasteringChain(
+  ctx: BaseAudioContext,
+  params: SynthParams,
+  input: AudioNode,
+  output: AudioNode
+): {
+  eqLow: BiquadFilterNode;
+  eqMid: BiquadFilterNode;
+  eqHigh: BiquadFilterNode;
+  masterLow: BiquadFilterNode;
+  masterHigh: BiquadFilterNode;
+} {
+  const eqLow = ctx.createBiquadFilter();
+  eqLow.type = "lowshelf";
+  eqLow.frequency.value = 115;
+  eqLow.gain.value = params.eqLowDb ?? 0;
+
+  const eqMid = ctx.createBiquadFilter();
+  eqMid.type = "peaking";
+  eqMid.frequency.value = 1000;
+  eqMid.Q.value = 0.85;
+  eqMid.gain.value = params.eqMidDb ?? 0;
+
+  const eqHigh = ctx.createBiquadFilter();
+  eqHigh.type = "highshelf";
+  eqHigh.frequency.value = 4800;
+  eqHigh.gain.value = params.eqHighDb ?? 0;
+
+  const tone = getMasteringToneSettings(params.masteringProfile ?? "clean");
+  const masterLow = ctx.createBiquadFilter();
+  masterLow.type = "lowshelf";
+  masterLow.frequency.value = 95;
+  masterLow.gain.value = tone.lowDb;
+
+  const masterHigh = ctx.createBiquadFilter();
+  masterHigh.type = tone.highType;
+  masterHigh.frequency.value = tone.highFreq;
+  masterHigh.Q.value = 0.9;
+  masterHigh.gain.value = tone.highDb;
+
+  input
+    .connect(eqLow)
+    .connect(eqMid)
+    .connect(eqHigh)
+    .connect(masterLow)
+    .connect(masterHigh)
+    .connect(output);
+
+  return { eqLow, eqMid, eqHigh, masterLow, masterHigh };
+}
+
 class SolarisSynthEngine {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
@@ -1667,6 +2102,8 @@ class SolarisSynthEngine {
   private sonarBus: GainNode | null = null;
   private guitarBus: GainNode | null = null;
   private guitarAmpIn: AudioNode | null = null;
+  private guitarAmpControls: RockGuitarAmpControls | null = null;
+  private lastGuitarTone: GuitarTone = "clean";
   private acousticGuitarBus: GainNode | null = null;
   private pianoBus: GainNode | null = null;
   private violinBus: GainNode | null = null;
@@ -1691,6 +2128,11 @@ class SolarisSynthEngine {
   private delayWetGain: GainNode | null = null;
   private driveShaper: WaveShaperNode | null = null;
   private driveTrimGain: GainNode | null = null;
+  private eqLowFilter: BiquadFilterNode | null = null;
+  private eqMidFilter: BiquadFilterNode | null = null;
+  private eqHighFilter: BiquadFilterNode | null = null;
+  private masterToneLow: BiquadFilterNode | null = null;
+  private masterToneHigh: BiquadFilterNode | null = null;
   private lastDriveBucket = -1;
   private lfoOsc: OscillatorNode | null = null;
   private lfoDepthGain: GainNode | null = null;
@@ -1724,6 +2166,7 @@ class SolarisSynthEngine {
   private currentArpIdx = 0;
   private currentStepInBar = 0;
   private sonarStepIdx = 0;
+  private lastBassFreq = 0;
 
   // Direct Web Audio track buffer player (reliable across iframe CSP & autoplay rules)
   private trackGain: GainNode | null = null;
@@ -1742,7 +2185,36 @@ class SolarisSynthEngine {
   private trackPlaying = false;
   private trackProgressTimer: number | null = null;
   private trackProgressCallback: ((currentSec: number, durationSec: number) => void) | null = null;
+  private trackProgressListeners = new Set<
+    (currentSec: number, durationSec: number) => void
+  >();
   private trackEndedCallback: (() => void) | null = null;
+
+  private emitTrackProgress(currentSec: number, durationSec: number): void {
+    this.trackProgressCallback?.(currentSec, durationSec);
+    if (this.trackProgressListeners.size > 0) {
+      this.trackProgressListeners.forEach((listener) => {
+        listener(currentSec, durationSec);
+      });
+    }
+  }
+
+  public subscribeTrackProgress(
+    listener: (currentSec: number, durationSec: number) => void
+  ): () => void {
+    this.trackProgressListeners.add(listener);
+    const snap = this.getTrackProgressSnapshot();
+    listener(snap.currentSec, snap.durationSec);
+    return () => {
+      this.trackProgressListeners.delete(listener);
+    };
+  }
+
+  public getTrackProgressSnapshot(): { currentSec: number; durationSec: number } {
+    const durationSec = this.trackBuffer?.duration ?? 0;
+    const currentSec = this.trackBuffer ? this.getTrackOffsetSeconds() : 0;
+    return { currentSec, durationSec };
+  }
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -2048,12 +2520,12 @@ class SolarisSynthEngine {
       this.trackPlaying = false;
       this.trackOffsetSec = 0;
       this.clearTrackProgressTimer();
-      this.trackProgressCallback?.(0, dur);
+      this.emitTrackProgress(0, dur);
       this.trackEndedCallback?.();
     };
 
     src.start(0, startOffset);
-    this.trackProgressCallback?.(startOffset, dur);
+    this.emitTrackProgress(startOffset, dur);
 
     this.trackProgressTimer = window.setInterval(() => {
       if (!this.trackPlaying || !this.ctx || !this.trackBuffer) return;
@@ -2062,7 +2534,7 @@ class SolarisSynthEngine {
       const total = this.trackBuffer.duration;
       const displayTime =
         this.trackLoop && total > 0 ? elapsed % total : Math.min(total, elapsed);
-      this.trackProgressCallback?.(displayTime, total);
+      this.emitTrackProgress(displayTime, total);
     }, 220);
   }
 
@@ -2079,6 +2551,7 @@ class SolarisSynthEngine {
     this.trackPlaying = false;
     this.trackOffsetSec = 0;
     this.trackBuffer = null;
+    this.emitTrackProgress(0, 0);
   }
 
   public seekTrackBuffer(seconds: number): void {
@@ -2095,7 +2568,7 @@ class SolarisSynthEngine {
         onEnded: this.trackEndedCallback ?? undefined,
       });
     } else {
-      this.trackProgressCallback?.(safeSec, dur);
+      this.emitTrackProgress(safeSec, dur);
     }
   }
 
@@ -2471,10 +2944,15 @@ class SolarisSynthEngine {
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const chord = prog.chords[0];
+    const pitchMult = getSectionPitchMultiplier("A", 0, this.params);
+    const chord = getChordForBar(prog, 0, "A", this.params);
 
     if (instrument === "guitar") {
-      const ampIn = createRockGuitarAmpChain(ctx, inputBus);
+      const ampIn = createRockGuitarAmpChain(
+        ctx,
+        inputBus,
+        this.params.guitarTone ?? "clean"
+      );
       const root = chord[0];
       const events: Array<{
         offset: number;
@@ -2486,8 +2964,8 @@ class SolarisSynthEngine {
         { offset: 0.36, freq: root, kind: "palm-mute", pan: -0.1 },
         { offset: 0.54, freq: root, kind: "palm-mute", pan: 0.1 },
         { offset: 0.76, freq: chord[1], kind: "power-chord", pan: 0.16 },
-        { offset: 1.14, freq: prog.scalePool[2].freq, kind: "lead", pan: -0.12 },
-        { offset: 1.5, freq: prog.scalePool[4].freq, kind: "lead", pan: 0.18 },
+        { offset: 1.14, freq: prog.scalePool[2].freq * pitchMult, kind: "lead", pan: -0.12 },
+        { offset: 1.5, freq: prog.scalePool[4].freq * pitchMult, kind: "lead", pan: 0.18 },
       ];
       scheduleRockGuitarHit(ctx, ampIn, events[0].freq, now, events[0].kind, events[0].pan);
       events.slice(1).forEach((ev) => {
@@ -2506,10 +2984,16 @@ class SolarisSynthEngine {
         { offset: 1.06, freq: chord[0] * 2, dur: 0.36 },
         { offset: 1.46, freq: chord[0], dur: 0.65 },
       ];
-      scheduleBassNote(ctx, inputBus, notes[0].freq, now, notes[0].dur);
-      notes.slice(1).forEach((n) => {
+      scheduleBassNote(ctx, inputBus, notes[0].freq, now, notes[0].dur, {
+        bassGlide: this.params.bassGlide,
+      });
+      notes.slice(1).forEach((n, i) => {
+        const prevFreq = notes[i].freq;
         this.schedulePreviewStep(sessionId, Math.max(0, n.offset * 1000 - 110), () => {
-          scheduleBassNote(ctx, inputBus, n.freq, now + n.offset, n.dur);
+          scheduleBassNote(ctx, inputBus, n.freq, now + n.offset, n.dur, {
+            prevFreq,
+            bassGlide: this.params.bassGlide,
+          });
         });
       });
       return;
@@ -2518,9 +3002,9 @@ class SolarisSynthEngine {
     if (instrument === "flute") {
       const noiseBuf = this.drumNoiseBuffer!;
       const notes = [
-        { offset: 0, freq: prog.scalePool[0].freq, dur: 0.58, pan: -0.16 },
-        { offset: 0.54, freq: prog.scalePool[2].freq, dur: 0.64, pan: 0.04 },
-        { offset: 1.14, freq: prog.scalePool[4].freq, dur: 1.05, pan: 0.18 },
+        { offset: 0, freq: prog.scalePool[0].freq * pitchMult, dur: 0.58, pan: -0.16 },
+        { offset: 0.54, freq: prog.scalePool[2].freq * pitchMult, dur: 0.64, pan: 0.04 },
+        { offset: 1.14, freq: prog.scalePool[4].freq * pitchMult, dur: 1.05, pan: 0.18 },
       ];
       scheduleFluteNote(ctx, inputBus, noiseBuf, notes[0].freq, now, notes[0].dur, notes[0].pan);
       notes.slice(1).forEach((n) => {
@@ -2540,36 +3024,49 @@ class SolarisSynthEngine {
     }
 
     if (instrument === "drums") {
-      const noiseBuf = this.drumNoiseBuffer!;
-      const stepTime = Math.max(
-        0.15,
-        Math.min(0.22, 60 / Math.max(55, this.params.tempoBpm) / 2)
+      const meter = getTimeSignatureSpec(this.params.timeSignature);
+      const step16Time = Math.max(
+        0.075,
+        Math.min(0.115, 60 / Math.max(55, this.params.tempoBpm) / 4)
       );
       const rhythmStyle = this.params.rhythmStyle;
-      // Schedule only first 2 steps immediately; remaining steps arrive 110ms ahead of playback
-      for (let step = 0; step < 2; step++) {
-        scheduleDrumStepForStyle(
+      const drumFillsEnabled = this.params.drumFills !== false;
+      const density = this.params.melodyDensity ?? "balanced";
+      const previewSteps = meter.stepsPerBar16 + (drumFillsEnabled ? 4 : 0);
+
+      for (let step = 0; step < Math.min(4, previewSteps); step++) {
+        scheduleDrumStep16ForStyle(
           ctx,
           inputBus,
-          noiseBuf,
           rhythmStyle,
-          step % 8,
+          step,
           0,
-          now + step * stepTime
+          now + step * step16Time,
+          "A",
+          meter.stepsPerBar16,
+          drumFillsEnabled,
+          density
         );
       }
-      for (let step = 2; step < 10; step++) {
-        const barIdx = step < 8 ? 0 : 3;
-        const stepOffsetMs = Math.max(0, step * stepTime * 1000 - 110);
+      for (let step = 4; step < previewSteps; step++) {
+        const isFillDemo = step >= meter.stepsPerBar16;
+        const barIdx = isFillDemo ? 3 : 0;
+        const stepInBar = isFillDemo
+          ? meter.stepsPerBar16 - 4 + (step - meter.stepsPerBar16)
+          : step;
+        const stepOffsetMs = Math.max(0, step * step16Time * 1000 - 110);
         this.schedulePreviewStep(sessionId, stepOffsetMs, () => {
-          scheduleDrumStepForStyle(
+          scheduleDrumStep16ForStyle(
             ctx,
             inputBus,
-            noiseBuf,
             rhythmStyle,
-            step % 8,
+            stepInBar,
             barIdx,
-            now + step * stepTime
+            now + step * step16Time,
+            "A",
+            meter.stepsPerBar16,
+            drumFillsEnabled,
+            density
           );
         });
       }
@@ -2595,9 +3092,9 @@ class SolarisSynthEngine {
         });
       });
       const response = [
-        { offset: 0.78, freq: prog.scalePool[2].freq, pan: 0.12 },
-        { offset: 1.16, freq: prog.scalePool[4].freq, pan: 0.2 },
-        { offset: 1.54, freq: prog.scalePool[3].freq, pan: -0.05 },
+        { offset: 0.78, freq: prog.scalePool[2].freq * pitchMult, pan: 0.12 },
+        { offset: 1.16, freq: prog.scalePool[4].freq * pitchMult, pan: 0.2 },
+        { offset: 1.54, freq: prog.scalePool[3].freq * pitchMult, pan: -0.05 },
       ];
       response.forEach((n) => {
         this.schedulePreviewStep(sessionId, Math.max(0, n.offset * 1000 - 120), () => {
@@ -2609,9 +3106,9 @@ class SolarisSynthEngine {
 
     if (instrument === "violin") {
       const notes = [
-        { offset: 0, freq: prog.scalePool[0].freq, dur: 0.76, pan: -0.18 },
-        { offset: 0.62, freq: prog.scalePool[2].freq, dur: 0.78, pan: 0.05 },
-        { offset: 1.24, freq: prog.scalePool[4].freq, dur: 1.02, pan: 0.2 },
+        { offset: 0, freq: prog.scalePool[0].freq * pitchMult, dur: 0.76, pan: -0.18 },
+        { offset: 0.62, freq: prog.scalePool[2].freq * pitchMult, dur: 0.78, pan: 0.05 },
+        { offset: 1.24, freq: prog.scalePool[4].freq * pitchMult, dur: 1.02, pan: 0.2 },
       ];
       scheduleViolinNote(ctx, inputBus, notes[0].freq, now, notes[0].dur, notes[0].pan);
       notes.slice(1).forEach((n) => {
@@ -2671,7 +3168,10 @@ class SolarisSynthEngine {
         this.params.arpPatternMode,
         this.params.melodySeed
       );
-      const waveType = this.params.synthTimbre === "fm-bells" ? "sine" : "triangle";
+      const waveBank = getWaveBank(ctx);
+      const timbre = this.params.synthTimbre;
+      const isBell = timbre === "fm-bells" || timbre === "electric-rhodes";
+      const isPluck = timbre === "kalimba-harp";
 
       const triggerMotifNote = (noteFreq: number, idx: number, t: number) => {
         const osc = ctx.createOscillator();
@@ -2679,14 +3179,18 @@ class SolarisSynthEngine {
         const overG = ctx.createGain();
         const env = ctx.createGain();
         const pan = ctx.createStereoPanner();
-        osc.type = waveType;
+        if (timbre === "epic-brass") osc.setPeriodicWave(waveBank.epicBrass);
+        else if (timbre === "vocal-choir") osc.setPeriodicWave(waveBank.vocalChoir);
+        else if (timbre === "electric-rhodes") osc.setPeriodicWave(waveBank.electricRhodes);
+        else if (isPluck) osc.setPeriodicWave(waveBank.kalimbaHarp);
+        else osc.type = isBell ? "sine" : "triangle";
         osc.frequency.setValueAtTime(noteFreq, t);
         over.type = "sine";
         over.frequency.setValueAtTime(noteFreq * 2, t);
         overG.gain.value = 0.22;
         pan.pan.setValueAtTime(idx % 2 === 0 ? -0.3 : 0.3, t);
         env.gain.setValueAtTime(0.0001, t);
-        env.gain.exponentialRampToValueAtTime(0.24, t + 0.015);
+        env.gain.exponentialRampToValueAtTime(isPluck ? 0.28 : 0.24, t + (isPluck ? 0.008 : 0.015));
         env.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
         osc.connect(pan);
         over.connect(overG).connect(pan);
@@ -2701,12 +3205,20 @@ class SolarisSynthEngine {
       };
 
       if (motif.length > 0) {
-        triggerMotifNote(motif[0].freq, 0, now);
+        triggerMotifNote(
+          pickArpNoteFreq(motif, chord, 0, 0, 0, "A", this.params),
+          0,
+          now
+        );
       }
-      motif.slice(1).forEach((note, i) => {
+      motif.slice(1).forEach((_, i) => {
         const idx = i + 1;
         this.schedulePreviewStep(sessionId, Math.max(0, idx * 210 - 110), () => {
-          triggerMotifNote(note.freq, idx, now + idx * 0.21);
+          triggerMotifNote(
+            pickArpNoteFreq(motif, chord, idx, 0, idx % 8, "A", this.params),
+            idx,
+            now + idx * 0.21
+          );
         });
       });
       return;
@@ -2715,15 +3227,16 @@ class SolarisSynthEngine {
     if (instrument === "sonar") {
       const triggerSonarPing = (idx: number, t: number) => {
         const note = prog.scalePool[(idx * 2 + 1) % prog.scalePool.length];
+        const freq = note.freq * pitchMult;
         const osc = ctx.createOscillator();
         const harm = ctx.createOscillator();
         const harmG = ctx.createGain();
         const env = ctx.createGain();
         const pan = ctx.createStereoPanner();
         osc.type = "sine";
-        osc.frequency.setValueAtTime(note.freq * 2, t);
+        osc.frequency.setValueAtTime(freq * 2, t);
         harm.type = "sine";
-        harm.frequency.setValueAtTime(note.freq * 4, t);
+        harm.frequency.setValueAtTime(freq * 4, t);
         harmG.gain.value = 0.14;
         pan.pan.setValueAtTime(idx === 1 ? 0.6 : -0.6, t);
         env.gain.setValueAtTime(0.0001, t);
@@ -2803,7 +3316,7 @@ class SolarisSynthEngine {
       return;
     }
 
-    // Pad preview honoring active synthTimbre with stereo chorus and warm analog waves
+    // Pad preview honoring all 8 synthTimbres with stereo chorus and warm periodic waves
     const timbre = this.params.synthTimbre;
     const waveBank = getWaveBank(ctx);
     const padChorus = createStereoChorusChain(ctx, inputBus, now + 2.3);
@@ -2820,47 +3333,51 @@ class SolarisSynthEngine {
     );
     filter.connect(padChorus.input);
 
+    const usesHarmonicSubLayer =
+      timbre === "space-organ" ||
+      timbre === "vocal-choir" ||
+      timbre === "electric-rhodes" ||
+      timbre === "kalimba-harp";
+
     chord.slice(0, 4).forEach((freq, idx) => {
+      const wave = getTimbreWaveforms(timbre, idx);
+      const voiceFreq =
+        timbre === "orbital-bass" && idx < 2 ? freq * 0.5 : freq;
       const osc = ctx.createOscillator();
       const shimmer = ctx.createOscillator();
       const shimmerGain = ctx.createGain();
       const env = ctx.createGain();
 
-      if (timbre === "fm-bells") {
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freq * 2, now);
-        shimmer.type = "sine";
-        shimmer.frequency.setValueAtTime(freq * 4, now);
-        shimmerGain.gain.setValueAtTime(0.28, now);
+      applyOscWaveSelection(osc, waveBank, wave.primaryWave);
+      osc.frequency.setValueAtTime(
+        timbre === "fm-bells" ? voiceFreq * 2 : voiceFreq,
+        now
+      );
+      osc.detune.setValueAtTime(-wave.detuneSpread, now);
+
+      applyOscWaveSelection(shimmer, waveBank, wave.secondaryWave);
+      shimmer.frequency.setValueAtTime(
+        timbre === "fm-bells"
+          ? voiceFreq * 4
+          : usesHarmonicSubLayer
+            ? voiceFreq * wave.subMult
+            : voiceFreq * 1.004,
+        now
+      );
+      shimmer.detune.setValueAtTime(wave.detuneSpread, now);
+
+      shimmerGain.gain.setValueAtTime(
+        timbre === "fm-bells" ? 0.28 : 0.36,
+        now
+      );
+      if (timbre === "fm-bells" || timbre === "kalimba-harp") {
         shimmerGain.gain.exponentialRampToValueAtTime(0.05, now + 1.4);
-      } else if (timbre === "space-organ") {
-        osc.setPeriodicWave(waveBank.warmOrgan);
-        osc.frequency.setValueAtTime(freq, now);
-        shimmer.type = "sine";
-        shimmer.frequency.setValueAtTime(freq * 2, now);
-        shimmerGain.gain.value = 0.35;
-      } else if (timbre === "orbital-bass") {
-        osc.setPeriodicWave(waveBank.warmSaw);
-        osc.frequency.setValueAtTime(freq * 0.5, now);
-        shimmer.type = "triangle";
-        shimmer.frequency.setValueAtTime(freq, now);
-        shimmerGain.gain.value = 0.32;
-      } else {
-        if (idx % 2 === 0) {
-          osc.setPeriodicWave(waveBank.warmSaw);
-        } else {
-          osc.type = "triangle";
-        }
-        osc.frequency.setValueAtTime(freq, now);
-        shimmer.type = "triangle";
-        shimmer.frequency.setValueAtTime(freq * 1.004, now);
-        shimmerGain.gain.value = 0.38;
       }
 
       env.gain.setValueAtTime(0.0001, now);
       env.gain.exponentialRampToValueAtTime(
-        timbre === "fm-bells" ? 0.24 : 0.2,
-        now + (timbre === "fm-bells" ? 0.04 : 0.32)
+        timbre === "fm-bells" || timbre === "kalimba-harp" ? 0.24 : 0.2,
+        now + (timbre === "fm-bells" || timbre === "kalimba-harp" ? 0.035 : 0.32)
       );
       env.gain.exponentialRampToValueAtTime(0.0001, now + 2.15);
       osc.connect(env);
@@ -2878,6 +3395,9 @@ class SolarisSynthEngine {
     const prevTempo = this.params.tempoBpm;
     const prevProg = this.params.progressionIndex;
     const prevTimbre = this.params.synthTimbre;
+    const prevTranspose = this.params.transposeSemitones ?? 0;
+    const prevHarmonicContrast = Boolean(this.params.harmonicContrast);
+    const prevTimeSig = this.params.timeSignature ?? "4/4";
     this.params = sanitizeEngineParams({ ...this.params, ...next });
 
     if (!this.ctx || !this.isPlaying) return;
@@ -2889,15 +3409,33 @@ class SolarisSynthEngine {
 
     this.applyGraphParams(now);
 
-    if (next.progressionIndex !== undefined && next.progressionIndex !== prevProg) {
-      this.currentChordIdx = 0;
-      this.applyCurrentChord(now);
+    const harmonicChanged =
+      (next.progressionIndex !== undefined && next.progressionIndex !== prevProg) ||
+      (this.params.transposeSemitones ?? 0) !== prevTranspose ||
+      Boolean(this.params.harmonicContrast) !== prevHarmonicContrast;
+
+    if (harmonicChanged) {
+      if (next.progressionIndex !== undefined && next.progressionIndex !== prevProg) {
+        this.currentChordIdx = 0;
+      }
+      const meter = getTimeSignatureSpec(this.params.timeSignature);
+      const barIdx = Math.floor(this.currentStepInBar / meter.stepsPerBar16);
+      const sec = getArrangementSection(
+        barIdx,
+        this.params.arrangementStructure ?? "crescendo"
+      );
+      this.applyCurrentChord(now, barIdx, sec);
     }
 
-    if (next.tempoBpm !== undefined && next.tempoBpm !== prevTempo) {
-      const syncedDelay = computeSyncedDelayTime(this.params.tempoBpm);
-      if (this.delayL) this.delayL.delayTime.setTargetAtTime(syncedDelay, now, 0.1);
-      if (this.delayR) this.delayR.delayTime.setTargetAtTime(syncedDelay, now, 0.1);
+    if (
+      (next.tempoBpm !== undefined && next.tempoBpm !== prevTempo) ||
+      (this.params.timeSignature ?? "4/4") !== prevTimeSig
+    ) {
+      if (next.tempoBpm !== undefined && next.tempoBpm !== prevTempo) {
+        const syncedDelay = computeSyncedDelayTime(this.params.tempoBpm);
+        if (this.delayL) this.delayL.delayTime.setTargetAtTime(syncedDelay, now, 0.1);
+        if (this.delayR) this.delayR.delayTime.setTargetAtTime(syncedDelay, now, 0.1);
+      }
       this.scheduleLoop(false);
     }
   }
@@ -2961,6 +3499,26 @@ class SolarisSynthEngine {
     if (this.driveTrimGain) {
       this.driveTrimGain.gain.setTargetAtTime(1 / (1 + driveAmt * 0.22), now, 0.08);
     }
+    if (this.eqLowFilter) {
+      this.eqLowFilter.gain.setTargetAtTime(this.params.eqLowDb ?? 0, now, 0.06);
+    }
+    if (this.eqMidFilter) {
+      this.eqMidFilter.gain.setTargetAtTime(this.params.eqMidDb ?? 0, now, 0.06);
+    }
+    if (this.eqHighFilter) {
+      this.eqHighFilter.gain.setTargetAtTime(this.params.eqHighDb ?? 0, now, 0.06);
+    }
+    if (this.masterToneLow && this.masterToneHigh) {
+      const tone = getMasteringToneSettings(
+        this.params.masteringProfile ?? "clean"
+      );
+      this.masterToneLow.gain.setTargetAtTime(tone.lowDb, now, 0.08);
+      if (this.masterToneHigh.type !== tone.highType) {
+        this.masterToneHigh.type = tone.highType;
+      }
+      this.masterToneHigh.frequency.setTargetAtTime(tone.highFreq, now, 0.08);
+      this.masterToneHigh.gain.setTargetAtTime(tone.highDb, now, 0.08);
+    }
     const lfoRate = this.params.lfoRateHz ?? 0.15;
     const lfoDepthAmt = this.params.lfoDepth ?? 0.28;
     if (this.lfoOsc) {
@@ -3021,6 +3579,11 @@ class SolarisSynthEngine {
         now,
         0.1
       );
+    }
+    const nextGuitarTone = this.params.guitarTone ?? "clean";
+    if (this.guitarAmpControls && this.lastGuitarTone !== nextGuitarTone) {
+      applyRockGuitarAmpTone(this.guitarAmpControls, nextGuitarTone, now);
+      this.lastGuitarTone = nextGuitarTone;
     }
     if (this.acousticGuitarBus) {
       this.acousticGuitarBus.gain.setTargetAtTime(
@@ -3175,7 +3738,18 @@ class SolarisSynthEngine {
     this.lastDriveBucket = Math.round(driveAmt * 50);
     this.driveTrimGain = ctx.createGain();
     this.driveTrimGain.gain.value = 1 / (1 + driveAmt * 0.22);
-    mixBus.connect(this.driveShaper).connect(this.driveTrimGain).connect(this.masterGain);
+    const eqChain = configureEqAndMasteringChain(
+      ctx,
+      this.params,
+      this.driveTrimGain,
+      this.masterGain
+    );
+    this.eqLowFilter = eqChain.eqLow;
+    this.eqMidFilter = eqChain.eqMid;
+    this.eqHighFilter = eqChain.eqHigh;
+    this.masterToneLow = eqChain.masterLow;
+    this.masterToneHigh = eqChain.masterHigh;
+    mixBus.connect(this.driveShaper).connect(this.driveTrimGain);
 
     const pingPong = createPingPongDelayChain(
       ctx,
@@ -3252,14 +3826,21 @@ class SolarisSynthEngine {
     this.sonarBus.connect(convolver);
     this.sonarPanRouter = createPanRouter(ctx, this.sonarBus);
 
-    // Clean Electric Guitar bus
+    // Electric Guitar bus (Clean studio or Crunch Rock tube amp)
     this.guitarBus = ctx.createGain();
     this.guitarBus.gain.value = this.params.guitarGain * 0.32;
     const guitarHpf = createBusHighpass(ctx, 110, this.dryGain);
     this.guitarBus.connect(guitarHpf);
     this.guitarBus.connect(delay);
     this.guitarBus.connect(convolver);
-    this.guitarAmpIn = createRockGuitarAmpChain(ctx, this.guitarBus);
+    const initialGuitarTone = this.params.guitarTone ?? "clean";
+    this.guitarAmpControls = createControllableRockGuitarAmpChain(
+      ctx,
+      this.guitarBus,
+      initialGuitarTone
+    );
+    this.lastGuitarTone = initialGuitarTone;
+    this.guitarAmpIn = this.guitarAmpControls.input;
     this.guitarPanRouter = createPanRouter(ctx, this.guitarAmpIn);
 
     // Acoustic Guitar bus with shared wood resonance
@@ -3379,8 +3960,14 @@ class SolarisSynthEngine {
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const baseSub = prog.chords[0][0] / 2;
-    const subFreqs = [baseSub, baseSub * 1.004, prog.chords[0][0]];
+    const initialChord = getChordForBar(
+      prog,
+      0,
+      getArrangementSection(0, this.params.arrangementStructure ?? "crescendo"),
+      this.params
+    );
+    const baseSub = initialChord[0] / 2;
+    const subFreqs = [baseSub, baseSub * 1.004, initialChord[0]];
     this.subOscs = subFreqs.map((f, idx) => {
       const osc = ctx.createOscillator();
       osc.type = idx === 2 ? "triangle" : "sine";
@@ -3417,6 +4004,7 @@ class SolarisSynthEngine {
     this.noiseSource = noiseSrc;
 
     this.currentChordIdx = 0;
+    this.lastBassFreq = 0;
     this.rebuildPadOscs(ctx);
   }
 
@@ -3436,8 +4024,19 @@ class SolarisSynthEngine {
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const chord = prog.chords[this.currentChordIdx % prog.chords.length];
+    const meter = getTimeSignatureSpec(this.params.timeSignature);
+    const barIdx = Math.floor(this.currentStepInBar / meter.stepsPerBar16);
+    const sec = getArrangementSection(
+      barIdx,
+      this.params.arrangementStructure ?? "crescendo"
+    );
+    const chord = getChordForBar(prog, barIdx, sec, this.params);
     const waveBank = getWaveBank(ctx);
+    const usesHarmonicSubLayer =
+      this.params.synthTimbre === "space-organ" ||
+      this.params.synthTimbre === "vocal-choir" ||
+      this.params.synthTimbre === "electric-rhodes" ||
+      this.params.synthTimbre === "kalimba-harp";
 
     chord.forEach((freq, idx) => {
       const wave = getTimbreWaveforms(this.params.synthTimbre, idx);
@@ -3445,22 +4044,18 @@ class SolarisSynthEngine {
         this.params.synthTimbre === "orbital-bass" && idx < 2 ? freq * 0.5 : freq;
       [-wave.detuneSpread, wave.detuneSpread].forEach((detuneCents, dIdx) => {
         const osc = ctx.createOscillator();
-        const waveType = dIdx === 0 ? wave.primary : wave.secondary;
-        if (waveType === "sawtooth") {
-          osc.setPeriodicWave(waveBank.warmSaw);
-        } else if (waveType === "square") {
-          osc.setPeriodicWave(waveBank.warmOrgan);
-        } else {
-          osc.type = waveType;
-        }
+        applyOscWaveSelection(
+          osc,
+          waveBank,
+          dIdx === 0 ? wave.primaryWave : wave.secondaryWave
+        );
         osc.frequency.value =
-          dIdx === 1 && this.params.synthTimbre === "space-organ"
+          dIdx === 1 && usesHarmonicSubLayer
             ? voiceFreq * wave.subMult
             : voiceFreq;
         osc.detune.value = detuneCents;
         const voiceGain = ctx.createGain();
-        voiceGain.gain.value =
-          this.params.synthTimbre === "fm-bells" ? 0.09 : 0.12;
+        voiceGain.gain.value = wave.voiceGain;
         osc.connect(voiceGain).connect(this.padBus!);
         osc.start();
         this.padOscs.push(osc);
@@ -3468,15 +4063,24 @@ class SolarisSynthEngine {
     });
   }
 
-  private applyCurrentChord(scheduledTime?: number): void {
+  private applyCurrentChord(
+    scheduledTime?: number,
+    barIndex = 0,
+    section: ArrangementSection = "A"
+  ): void {
     if (!this.ctx || this.padOscs.length === 0) return;
     const prog =
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const chord = prog.chords[this.currentChordIdx % prog.chords.length];
+    const chord = getChordForBar(prog, barIndex, section, this.params);
     const now = scheduledTime ?? this.ctx.currentTime;
     const wave = getTimbreWaveforms(this.params.synthTimbre, 0);
+    const usesHarmonicSubLayer =
+      this.params.synthTimbre === "space-organ" ||
+      this.params.synthTimbre === "vocal-choir" ||
+      this.params.synthTimbre === "electric-rhodes" ||
+      this.params.synthTimbre === "kalimba-harp";
 
     chord.forEach((freq, idx) => {
       const voiceFreq =
@@ -3486,9 +4090,7 @@ class SolarisSynthEngine {
       if (oscA) oscA.frequency.setTargetAtTime(voiceFreq, now, 0.85);
       if (oscB) {
         oscB.frequency.setTargetAtTime(
-          this.params.synthTimbre === "space-organ"
-            ? voiceFreq * wave.subMult
-            : voiceFreq,
+          usesHarmonicSubLayer ? voiceFreq * wave.subMult : voiceFreq,
           now,
           0.85
         );
@@ -3506,6 +4108,8 @@ class SolarisSynthEngine {
   private triggerArpNote(
     section: ArrangementSection,
     totalStep16: number,
+    barIndex: number,
+    stepsPerBar16: number,
     now: number
   ): void {
     if (!this.ctx || !this.arpBus || !this.isPlaying) return;
@@ -3525,38 +4129,49 @@ class SolarisSynthEngine {
     if (customMelody && customMelody.length === 8 && totalStep16 % 2 !== 0) {
       return;
     }
-    const totalStep8 = totalStep16 >> 1;
+    const step16 = totalStep16 % stepsPerBar16;
+    const step8 = step16 >> 1;
     if (!customMelody) {
       if (totalStep16 % 2 !== 0) return;
-      if (density === "minimal" && totalStep8 % 2 === 1) return;
-      if (density === "balanced" && section === "bridge" && totalStep8 % 2 === 1) return;
+      if (density === "minimal" && step8 % 2 === 1) return;
+      if (density === "balanced" && section === "bridge" && step8 % 2 === 1) return;
     }
 
     const prog =
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    let note: { freq: number; label: string };
+    const activeChord = getChordForBar(prog, barIndex, section, this.params);
+    const pitchMult = getSectionPitchMultiplier(section, barIndex, this.params);
+    let baseNoteFreq: number;
     if (customMelody) {
-      const stepIdx =
-        customMelody.length === 8 ? totalStep8 % 8 : totalStep16 % 16;
-      const noteIdx = customMelody[stepIdx];
-      if (typeof noteIdx !== "number" || noteIdx < 0) return;
-      note = prog.scalePool[Math.floor(noteIdx) % prog.scalePool.length];
+      const idx =
+        customMelody[(customMelody.length === 8 ? step8 : step16) % customMelody.length];
+      if (typeof idx !== "number" || idx < 0) return;
+      baseNoteFreq =
+        prog.scalePool[Math.floor(idx) % prog.scalePool.length].freq * pitchMult;
     } else {
       const seq = buildMelodySequence(
         this.params.progressionIndex,
         this.params.arpPatternMode,
         this.params.melodySeed
       );
-      note = seq[this.currentArpIdx % seq.length];
+      baseNoteFreq = pickArpNoteFreq(
+        seq,
+        activeChord,
+        this.currentArpIdx,
+        barIndex,
+        step8,
+        section,
+        this.params
+      );
     }
     const arpFreq =
-      (section === "climax" || (density === "rich" && totalStep8 % 4 === 0)) &&
-      totalStep8 % 2 === 0 &&
-      note.freq * 2 <= 2100
-        ? note.freq * 2
-        : note.freq;
+      (section === "climax" || (density === "rich" && step8 % 4 === 0)) &&
+      step8 % 2 === 0 &&
+      baseNoteFreq * 2 <= 2100
+        ? baseNoteFreq * 2
+        : baseNoteFreq;
     const panVal = Math.sin(this.currentArpIdx * 0.85) * 0.52;
     this.currentArpIdx = (this.currentArpIdx + 1) % 16;
 
@@ -3565,18 +4180,45 @@ class SolarisSynthEngine {
     const modGain = this.ctx.createGain();
     const env = this.ctx.createGain();
 
-    const isBell = this.params.synthTimbre === "fm-bells";
-    osc.type = isBell ? "sine" : "triangle";
+    const waveBank = getWaveBank(this.ctx);
+    const timbre = this.params.synthTimbre;
+    const isBell = timbre === "fm-bells" || timbre === "electric-rhodes";
+    const isPluck = timbre === "kalimba-harp";
+    const isBrass = timbre === "epic-brass";
+    const isChoir = timbre === "vocal-choir";
+    const arpAtk = isPluck ? 0.008 : isBrass || isChoir ? 0.065 : 0.03;
+
+    if (isBrass) osc.setPeriodicWave(waveBank.epicBrass);
+    else if (isChoir) osc.setPeriodicWave(waveBank.vocalChoir);
+    else if (timbre === "electric-rhodes") osc.setPeriodicWave(waveBank.electricRhodes);
+    else if (isPluck) osc.setPeriodicWave(waveBank.kalimbaHarp);
+    else osc.type = isBell ? "sine" : "triangle";
+
     osc.frequency.setValueAtTime(arpFreq, now);
 
     modOsc.type = "sine";
-    modOsc.frequency.setValueAtTime(arpFreq * (isBell ? 3.5 : 2), now);
-    modGain.gain.setValueAtTime(isBell ? 180 : 35, now);
+    modOsc.frequency.setValueAtTime(
+      arpFreq * (timbre === "fm-bells" ? 3.5 : isPluck ? 2.5 : 2),
+      now
+    );
+    modGain.gain.setValueAtTime(
+      timbre === "fm-bells"
+        ? 180
+        : timbre === "electric-rhodes"
+          ? 65
+          : isPluck
+            ? 48
+            : 35,
+      now
+    );
     modGain.gain.exponentialRampToValueAtTime(1, now + 0.8);
     modOsc.connect(modGain).connect(osc.frequency);
 
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.exponentialRampToValueAtTime(isBell ? 0.28 : 0.22, now + 0.03);
+    env.gain.exponentialRampToValueAtTime(
+      isPluck ? 0.3 : isBell ? 0.28 : 0.22,
+      now + arpAtk
+    );
     env.gain.exponentialRampToValueAtTime(0.0001, now + 1.45);
 
     const outTarget = this.arpPanRouter ? this.arpPanRouter(panVal) : this.arpBus;
@@ -3588,7 +4230,11 @@ class SolarisSynthEngine {
     modOsc.stop(now + 1.5);
   }
 
-  private triggerSonarPulse(section: ArrangementSection, now: number): void {
+  private triggerSonarPulse(
+    section: ArrangementSection,
+    barIndex: number,
+    now: number
+  ): void {
     if (!this.ctx || !this.sonarBus || !this.isPlaying) return;
     if (getEffectiveGain("sonar", this.params.sonarPulseGain, this.params) <= 0.01) {
       return;
@@ -3600,6 +4246,7 @@ class SolarisSynthEngine {
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
     const pool = prog.scalePool;
+    const mult = getSectionPitchMultiplier(section, barIndex, this.params);
     const note = pool[(this.sonarStepIdx * 3) % pool.length];
     const pan = (this.sonarStepIdx % 2 === 0 ? -1 : 1) * 0.65;
     this.sonarStepIdx++;
@@ -3608,8 +4255,8 @@ class SolarisSynthEngine {
     const env = this.ctx.createGain();
 
     osc.type = "sine";
-    osc.frequency.setValueAtTime(note.freq * 1.5, now);
-    osc.frequency.exponentialRampToValueAtTime(note.freq * 1.49, now + 2.4);
+    osc.frequency.setValueAtTime(note.freq * mult * 1.5, now);
+    osc.frequency.exponentialRampToValueAtTime(note.freq * mult * 1.49, now + 2.4);
 
     env.gain.setValueAtTime(0.0001, now);
     env.gain.exponentialRampToValueAtTime(0.22, now + 0.06);
@@ -3625,7 +4272,8 @@ class SolarisSynthEngine {
     stepInBar: number,
     barIndex: number,
     section: ArrangementSection,
-    now: number
+    now: number,
+    stepsPerBar8 = 8
   ): void {
     if (!this.ctx || !this.guitarAmpIn || !this.isPlaying) return;
     if (getEffectiveGain("guitar", this.params.guitarGain, this.params) <= 0.01) {
@@ -3634,19 +4282,20 @@ class SolarisSynthEngine {
     if (!isInstrumentAudibleInSection("guitar", section, this.params)) return;
 
     const density = this.params.melodyDensity ?? "balanced";
-    const step = stepInBar % 8;
+    const step = stepInBar % stepsPerBar8;
+    const midBeat = Math.floor(stepsPerBar8 / 2);
     const prog =
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const chord = prog.chords[this.currentChordIdx % prog.chords.length];
+    const chord = getChordForBar(prog, barIndex, section, this.params);
     const rootFreq = chord[0];
     const panOpt = this.guitarPanRouter
       ? { sharedPanRouter: this.guitarPanRouter }
       : undefined;
 
     if (section === "bridge" && barIndex % 4 < 2) {
-      if (step === 0 || step === 4) {
+      if (step === 0 || step === midBeat) {
         scheduleRockGuitarHit(
           this.ctx,
           this.guitarAmpIn,
@@ -3660,7 +4309,7 @@ class SolarisSynthEngine {
       return;
     }
 
-    if (step === 0 || step === 4) {
+    if (step === 0 || step === midBeat) {
       scheduleRockGuitarHit(
         this.ctx,
         this.guitarAmpIn,
@@ -3670,7 +4319,7 @@ class SolarisSynthEngine {
         step === 0 ? -0.2 : 0.2,
         panOpt
       );
-    } else if ((step === 2 || (step === 5 && density !== "minimal"))) {
+    } else if (step === 2 || (step === 5 && density !== "minimal")) {
       scheduleRockGuitarHit(
         this.ctx,
         this.guitarAmpIn,
@@ -3681,11 +4330,19 @@ class SolarisSynthEngine {
         panOpt
       );
     } else if (
-      (step === 6 && density !== "minimal") ||
-      ((section === "climax" || density === "rich") && step === 7 && barIndex % 2 === 1)
+      (step === stepsPerBar8 - 2 && density !== "minimal") ||
+      ((section === "climax" || density === "rich") &&
+        step === stepsPerBar8 - 1 &&
+        barIndex % 2 === 1)
     ) {
-      const leadNote =
-        prog.scalePool[(step + this.params.melodySeed + barIndex) % prog.scalePool.length];
+      const leadNote = pickEvolvingScaleNote(
+        prog.scalePool,
+        barIndex,
+        step,
+        section,
+        this.params,
+        2
+      );
       scheduleRockGuitarHit(
         this.ctx,
         this.guitarAmpIn,
@@ -3702,10 +4359,10 @@ class SolarisSynthEngine {
     stepInBar16: number,
     barIndex: number,
     section: ArrangementSection,
-    now: number
+    now: number,
+    stepsPerBar16 = 16
   ): void {
-    if (!this.ctx || !this.drumsBus || !this.drumNoiseBuffer || !this.isPlaying)
-      return;
+    if (!this.ctx || !this.drumsBus || !this.isPlaying) return;
     if (getEffectiveGain("drums", this.params.drumsGain, this.params) <= 0.01) {
       return;
     }
@@ -3719,27 +4376,25 @@ class SolarisSynthEngine {
         this.params.customDrumPattern,
         stepInBar16,
         now,
-        section
+        section,
+        stepsPerBar16
       );
       return;
     }
 
-    if (stepInBar16 % 2 !== 0) return;
-    const step8 = (stepInBar16 >> 1) % 8;
     const density = this.params.melodyDensity ?? "balanced";
-    if (density === "minimal" && step8 % 2 === 1) {
-      return;
-    }
-
-    scheduleDrumStepForStyle(
+    const drumFillsEnabled = this.params.drumFills !== false;
+    scheduleDrumStep16ForStyle(
       this.ctx,
       this.drumsBus,
-      this.drumNoiseBuffer,
       this.params.rhythmStyle,
-      step8,
+      stepInBar16,
       barIndex,
       now,
-      section
+      section,
+      stepsPerBar16,
+      drumFillsEnabled,
+      density
     );
   }
 
@@ -3748,7 +4403,8 @@ class SolarisSynthEngine {
     barIndex: number,
     sixteenthSec: number,
     section: ArrangementSection,
-    now: number
+    now: number,
+    stepsPerBar8 = 8
   ): void {
     if (!this.ctx || !this.bassBus || !this.isPlaying) return;
     if (getEffectiveGain("bass", this.params.bassGain, this.params) <= 0.01) {
@@ -3756,6 +4412,10 @@ class SolarisSynthEngine {
     }
     if (!isInstrumentAudibleInSection("bass", section, this.params)) return;
 
+    const prog =
+      CHORD_PROGRESSIONS[
+        this.params.progressionIndex % CHORD_PROGRESSIONS.length
+      ];
     const customBass =
       this.params.useCustomBassSteps &&
       Array.isArray(this.params.customBassSteps) &&
@@ -3767,7 +4427,7 @@ class SolarisSynthEngine {
     if (customBass) {
       const len = customBass.length;
       if (len === 8 && stepInBar16 % 2 !== 0) return;
-      const idx = len === 8 ? (stepInBar16 >> 1) % 8 : stepInBar16 % 16;
+      const idx = (len === 8 ? stepInBar16 >> 1 : stepInBar16) % len;
       const noteIdx = customBass[idx];
       if (typeof noteIdx !== "number" || noteIdx < 0) return;
       const stepDur = len === 8 ? sixteenthSec * 2 : sixteenthSec;
@@ -3776,54 +4436,65 @@ class SolarisSynthEngine {
         if (customBass[(idx + k) % len] < 0) holdSteps++;
         else break;
       }
-      const prog =
-        CHORD_PROGRESSIONS[
-          this.params.progressionIndex % CHORD_PROGRESSIONS.length
-        ];
-      const note = prog.scalePool[Math.floor(noteIdx) % prog.scalePool.length];
+      const pitchMult = getSectionPitchMultiplier(section, barIndex, this.params);
+      const freq =
+        prog.scalePool[Math.floor(noteIdx) % prog.scalePool.length].freq *
+        pitchMult;
       scheduleBassNote(
         this.ctx,
         this.bassBus,
-        note.freq,
+        freq,
         now,
-        Math.max(stepDur * 0.9, stepDur * holdSteps * 0.92)
+        Math.max(stepDur * 0.9, stepDur * holdSteps * 0.92),
+        { prevFreq: this.lastBassFreq, bassGlide: this.params.bassGlide }
       );
+      this.lastBassFreq = freq;
       return;
     }
 
     if (stepInBar16 % 2 !== 0) return;
-    const step = (stepInBar16 >> 1) % 8;
+    const step = (stepInBar16 >> 1) % stepsPerBar8;
+    const midBeat = Math.floor(stepsPerBar8 / 2);
     const eighthSec = sixteenthSec * 2;
     const density = this.params.melodyDensity ?? "balanced";
     if (section === "bridge" && barIndex % 4 < 2 && step !== 0) return;
-    if (density === "minimal" && step !== 0 && step !== 4) return;
-    if (step !== 0 && step !== 3 && step !== 4 && step !== 6) return;
+    if (density === "minimal" && step !== 0 && step !== midBeat) return;
+    if (
+      step !== 0 &&
+      step !== Math.max(2, midBeat - 1) &&
+      step !== midBeat &&
+      step !== stepsPerBar8 - 2
+    ) {
+      return;
+    }
 
-    const prog =
-      CHORD_PROGRESSIONS[
-        this.params.progressionIndex % CHORD_PROGRESSIONS.length
-      ];
-    const chord = prog.chords[this.currentChordIdx % prog.chords.length];
+    const chord = getChordForBar(prog, barIndex, section, this.params);
     const freq =
-      step === 0 || step === 4
+      step === 0 || step === midBeat
         ? chord[0]
-        : step === 3
+        : step === Math.max(2, midBeat - 1)
           ? chord[section === "B" || section === "climax" ? 2 : 1]
           : chord[0] * 2;
     const dur =
       section === "bridge" && barIndex % 4 < 2
         ? eighthSec * 3.4
-        : step === 3 || step === 6
+        : step === Math.max(2, midBeat - 1) || step === stepsPerBar8 - 2
           ? eighthSec * 0.9
           : eighthSec * 1.85;
-    scheduleBassNote(this.ctx, this.bassBus, freq, now, dur);
+    scheduleBassNote(this.ctx, this.bassBus, freq, now, dur, {
+      prevFreq: this.lastBassFreq,
+      bassGlide: this.params.bassGlide,
+    });
+    this.lastBassFreq = freq;
   }
 
   private triggerFluteStep(
-    totalStep: number,
+    stepInBar8: number,
+    barIndex: number,
     eighthSec: number,
     section: ArrangementSection,
-    now: number
+    now: number,
+    stepsPerBar8 = 8
   ): void {
     if (!this.ctx || !this.fluteBus || !this.drumNoiseBuffer || !this.isPlaying)
       return;
@@ -3833,7 +4504,6 @@ class SolarisSynthEngine {
     if (!isInstrumentAudibleInSection("flute", section, this.params)) return;
 
     const density = this.params.melodyDensity ?? "balanced";
-    const barIndex = Math.floor(totalStep / 8);
     const violinAudible =
       getEffectiveGain("violin", this.params.violinGain, this.params) > 0.01 &&
       isInstrumentAudibleInSection("violin", section, this.params);
@@ -3847,19 +4517,23 @@ class SolarisSynthEngine {
       return;
     }
 
-    const step = totalStep % 8;
+    const step = stepInBar8 % stepsPerBar8;
     if (density === "minimal" && step !== 2) return;
-    if (step !== 2 && step !== 6) return;
+    if (step !== 2 && step !== stepsPerBar8 - 2) return;
 
     const prog =
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const pool = prog.scalePool;
-    const phraseIdx = Math.floor(totalStep / 4);
     const offset = section === "climax" ? 2 : section === "B" ? 1 : 0;
-    const note =
-      pool[(phraseIdx * 3 + 1 + offset + this.params.melodySeed) % pool.length];
+    const note = pickEvolvingScaleNote(
+      prog.scalePool,
+      barIndex,
+      step,
+      section,
+      this.params,
+      offset + 1
+    );
     const durationSec = eighthSec * (section === "bridge" ? 3.0 : 2.4);
 
     scheduleFluteNote(
@@ -3880,8 +4554,10 @@ class SolarisSynthEngine {
 
   private triggerAcousticGuitarStep(
     stepInBar: number,
+    barIndex: number,
     section: ArrangementSection,
-    now: number
+    now: number,
+    stepsPerBar8 = 8
   ): void {
     if (!this.ctx || !this.acousticGuitarBus || !this.isPlaying) return;
     if (
@@ -3903,11 +4579,12 @@ class SolarisSynthEngine {
       3: 2,
       4: 4,
       7: 3,
+      9: 2,
     };
-    const step = stepInBar % 8;
-    if (density === "minimal" && step === 7) return;
+    const step = stepInBar % stepsPerBar8;
+    if (density === "minimal" && step >= stepsPerBar8 - 1) return;
     const chordNoteIdx =
-      (section === "climax" || density === "rich") && step === 6
+      (section === "climax" || density === "rich") && step === stepsPerBar8 - 2
         ? 0
         : fingerPickMap[step];
     if (chordNoteIdx === undefined) return;
@@ -3916,8 +4593,8 @@ class SolarisSynthEngine {
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const chord = prog.chords[this.currentChordIdx % prog.chords.length];
-    const mult = step === 6 ? 4 : 2;
+    const chord = getChordForBar(prog, barIndex, section, this.params);
+    const mult = step === stepsPerBar8 - 2 ? 4 : 2;
     const freq = chord[chordNoteIdx % chord.length] * mult;
 
     scheduleAcousticGuitarPluck(
@@ -3925,7 +4602,7 @@ class SolarisSynthEngine {
       this.acousticGuitarBus,
       freq,
       now,
-      step === 6 ? -0.25 : 0.22,
+      step === stepsPerBar8 - 2 ? -0.25 : 0.22,
       {
         skipWoodResonance: true,
         sharedPanRouter: this.acousticPanRouter ?? undefined,
@@ -3937,7 +4614,8 @@ class SolarisSynthEngine {
     stepInBar: number,
     barIndex: number,
     section: ArrangementSection,
-    now: number
+    now: number,
+    stepsPerBar8 = 8
   ): void {
     if (!this.ctx || !this.pianoBus || !this.isPlaying) return;
     if (getEffectiveGain("piano", this.params.pianoGain, this.params) <= 0.01) {
@@ -3946,12 +4624,13 @@ class SolarisSynthEngine {
     if (!isInstrumentAudibleInSection("piano", section, this.params)) return;
 
     const density = this.params.melodyDensity ?? "balanced";
-    const step = stepInBar % 8;
+    const step = stepInBar % stepsPerBar8;
+    const midBeat = Math.floor(stepsPerBar8 / 2);
     const prog =
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const chord = prog.chords[this.currentChordIdx % prog.chords.length];
+    const chord = getChordForBar(prog, barIndex, section, this.params);
     const pianoOpts = {
       skipHammerFilter: true,
       sharedPanRouter: this.pianoPanRouter ?? undefined,
@@ -3972,7 +4651,7 @@ class SolarisSynthEngine {
           pianoOpts
         );
       });
-    } else if (step === 4) {
+    } else if (step === midBeat) {
       if (section === "bridge" && barIndex % 4 < 2) return;
       schedulePianoNote(
         this.ctx,
@@ -3982,16 +4661,18 @@ class SolarisSynthEngine {
         0.15,
         pianoOpts
       );
-    } else if (density === "rich" && step === 6) {
+    } else if (density === "rich" && step === stepsPerBar8 - 2) {
       schedulePianoNote(this.ctx, this.pianoBus, chord[2] * 4, now, -0.18, pianoOpts);
     }
   }
 
   private triggerViolinStep(
-    totalStep: number,
+    stepInBar8: number,
+    barIndex: number,
     eighthSec: number,
     section: ArrangementSection,
-    now: number
+    now: number,
+    stepsPerBar8 = 8
   ): void {
     if (!this.ctx || !this.violinBus || !this.isPlaying) return;
     if (getEffectiveGain("violin", this.params.violinGain, this.params) <= 0.01) {
@@ -4000,7 +4681,6 @@ class SolarisSynthEngine {
     if (!isInstrumentAudibleInSection("violin", section, this.params)) return;
 
     const density = this.params.melodyDensity ?? "balanced";
-    const barIndex = Math.floor(totalStep / 8);
     const fluteAudible =
       getEffectiveGain("flute", this.params.fluteGain, this.params) > 0.01 &&
       isInstrumentAudibleInSection("flute", section, this.params);
@@ -4016,17 +4696,23 @@ class SolarisSynthEngine {
       return;
     }
 
-    const step = totalStep % 8;
+    const step = stepInBar8 % stepsPerBar8;
+    const midBeat = Math.floor(stepsPerBar8 / 2);
     if (density === "minimal" && step !== 0) return;
-    if (step !== 0 && step !== 4) return;
+    if (step !== 0 && step !== midBeat) return;
 
     const prog =
       CHORD_PROGRESSIONS[
         this.params.progressionIndex % CHORD_PROGRESSIONS.length
       ];
-    const pool = prog.scalePool;
-    const phraseIdx = Math.floor(totalStep / 4);
-    const note = pool[(phraseIdx * 2 + this.params.melodySeed) % pool.length];
+    const note = pickEvolvingScaleNote(
+      prog.scalePool,
+      barIndex,
+      step,
+      section,
+      this.params,
+      0
+    );
     const freq =
       (section === "climax" || density === "rich") && note.freq * 1.5 <= 1180
         ? note.freq * 1.5
@@ -4046,6 +4732,7 @@ class SolarisSynthEngine {
 
     if (resetPosition) {
       this.currentStepInBar = 0;
+      this.lastBassFreq = 0;
       this.nextNoteTime = this.ctx.currentTime + 0.035;
     } else if (this.nextNoteTime < this.ctx.currentTime + 0.01) {
       this.nextNoteTime = this.ctx.currentTime + 0.035;
@@ -4054,9 +4741,11 @@ class SolarisSynthEngine {
     const safeBpm = Number.isFinite(this.params.tempoBpm)
       ? Math.max(40, this.params.tempoBpm)
       : 72;
+    const meter = getTimeSignatureSpec(this.params.timeSignature);
     const sixteenthSec = 60 / safeBpm / 4;
     const eighthSec = sixteenthSec * 2;
     const lookaheadSec = 0.26;
+    const chordChangeEverySteps = meter.stepsPerBar16 * meter.chordBars;
 
     const advanceAndSchedule = () => {
       if (!this.ctx || !this.isPlaying) return;
@@ -4077,11 +4766,10 @@ class SolarisSynthEngine {
         guard++;
         const scheduledTime = Math.max(nowCtx + 0.01, this.nextNoteTime);
         const totalStep = this.currentStepInBar;
-        const step16 = totalStep % 16;
+        const step16 = totalStep % meter.stepsPerBar16;
         const step8 = step16 >> 1;
         const isEighthBeat = totalStep % 2 === 0;
-        const totalStep8 = totalStep >> 1;
-        const barIndex = Math.floor(totalStep / 16);
+        const barIndex = Math.floor(totalStep / meter.stepsPerBar16);
         const section = getArrangementSection(
           barIndex,
           this.params.arrangementStructure ?? "crescendo"
@@ -4098,26 +4786,77 @@ class SolarisSynthEngine {
           if (step16 === 0) {
             this.applyContinuousSectionGains(section, scheduledTime);
           }
-          if (totalStep > 0 && totalStep % 32 === 0) {
+          if (totalStep > 0 && totalStep % chordChangeEverySteps === 0) {
             this.currentChordIdx =
               (this.currentChordIdx + 1) % prog.chords.length;
-            this.applyCurrentChord(scheduledTime);
+            this.applyCurrentChord(scheduledTime, barIndex, section);
           }
 
           if (totalStep % 24 === 8) {
-            this.triggerSonarPulse(section, swungTime);
+            this.triggerSonarPulse(section, barIndex, swungTime);
           }
 
-          this.triggerArpNote(section, totalStep, swungTime);
-          this.triggerBassStep(step16, barIndex, sixteenthSec, section, swungTime);
-          this.triggerDrumStep(step16, barIndex, section, swungTime);
+          this.triggerArpNote(
+            section,
+            totalStep,
+            barIndex,
+            meter.stepsPerBar16,
+            swungTime
+          );
+          this.triggerBassStep(
+            step16,
+            barIndex,
+            sixteenthSec,
+            section,
+            swungTime,
+            meter.stepsPerBar8
+          );
+          this.triggerDrumStep(
+            step16,
+            barIndex,
+            section,
+            swungTime,
+            meter.stepsPerBar16
+          );
 
           if (isEighthBeat) {
-            this.triggerGuitarStep(step8, barIndex, section, swungTime);
-            this.triggerAcousticGuitarStep(step8, section, swungTime);
-            this.triggerPianoStep(step8, barIndex, section, swungTime);
-            this.triggerViolinStep(totalStep8, eighthSec, section, swungTime);
-            this.triggerFluteStep(totalStep8, eighthSec, section, swungTime);
+            this.triggerGuitarStep(
+              step8,
+              barIndex,
+              section,
+              swungTime,
+              meter.stepsPerBar8
+            );
+            this.triggerAcousticGuitarStep(
+              step8,
+              barIndex,
+              section,
+              swungTime,
+              meter.stepsPerBar8
+            );
+            this.triggerPianoStep(
+              step8,
+              barIndex,
+              section,
+              swungTime,
+              meter.stepsPerBar8
+            );
+            this.triggerViolinStep(
+              step8,
+              barIndex,
+              eighthSec,
+              section,
+              swungTime,
+              meter.stepsPerBar8
+            );
+            this.triggerFluteStep(
+              step8,
+              barIndex,
+              eighthSec,
+              section,
+              swungTime,
+              meter.stepsPerBar8
+            );
           }
         } catch {
           // keep scheduler alive even if a single step fails
@@ -4304,12 +5043,47 @@ async function canUseOfflineAudioContextFast(): Promise<boolean> {
   return offlineAudioProbePromise;
 }
 
-function renderTrackWithPureJs(
+function createAudioBufferFromStereoPcm(
+  sampleRate: number,
+  left: Float32Array,
+  right: Float32Array,
+  fallbackAudioCtx?: BaseAudioContext | null
+): AudioBuffer {
+  let buffer: AudioBuffer | null = null;
+  if (typeof AudioBuffer === "function") {
+    try {
+      buffer = new AudioBuffer({
+        length: left.length,
+        numberOfChannels: 2,
+        sampleRate,
+      });
+    } catch {
+      buffer = null;
+    }
+  }
+  if (!buffer && fallbackAudioCtx) {
+    try {
+      buffer = fallbackAudioCtx.createBuffer(2, left.length, sampleRate);
+    } catch {
+      buffer = null;
+    }
+  }
+  if (!buffer) {
+    const helperCtx = new OfflineAudioContext(2, 1, sampleRate);
+    buffer = helperCtx.createBuffer(2, left.length, sampleRate);
+  }
+  buffer.getChannelData(0).set(left);
+  buffer.getChannelData(1).set(right);
+  return buffer;
+}
+
+async function renderTrackWithPureJs(
   params: SynthParams,
   safeDurationTarget: number,
   exportMode: ExportMode,
   exportFormat: AudioExportFormat
-): RenderedTrackBufferResult {
+): Promise<RenderedTrackBufferResult> {
+  const { renderPureJsPcmMix } = await import("./pureJsTrackRenderer");
   const pcm = renderPureJsPcmMix(
     params,
     safeDurationTarget,
@@ -4388,8 +5162,10 @@ export async function renderSynthTrackBuffer(
 
   // Render directly at 48kHz for Opus so we skip a second OfflineAudioContext resample pass
   const sampleRate = exportFormat === "opus-webm" ? 48000 : 44100;
+  const meter = getTimeSignatureSpec(params.timeSignature);
   const beatSec = 60 / Math.max(40, params.tempoBpm);
-  const chordBarSec = beatSec * 8;
+  const barSec = beatSec * meter.beatsPerBar;
+  const chordBarSec = barSec * meter.chordBars;
   const fullCycleSec = chordBarSec * 4;
 
   // In seamless-loop mode, align loop length to full chord-bar multiples closest to target
@@ -4525,6 +5301,8 @@ export async function renderSynthTrackBuffer(
         : 1.0;
 
   const offlineMixBus = offline.createGain();
+  const offlineEqTarget = offline.createGain();
+  configureEqAndMasteringChain(offline, params, offlineEqTarget, masterGain);
   if (driveAmt > 0.005) {
     const offlineDriveShaper = offline.createWaveShaper();
     offlineDriveShaper.oversample = "2x";
@@ -4534,9 +5312,9 @@ export async function renderSynthTrackBuffer(
     offlineMixBus
       .connect(offlineDriveShaper)
       .connect(offlineDriveTrim)
-      .connect(masterGain);
+      .connect(offlineEqTarget);
   } else {
-    offlineMixBus.connect(masterGain);
+    offlineMixBus.connect(offlineEqTarget);
   }
 
   const dryGain = offline.createGain();
@@ -4564,6 +5342,12 @@ export async function renderSynthTrackBuffer(
 
   const prog =
     CHORD_PROGRESSIONS[params.progressionIndex % CHORD_PROGRESSIONS.length];
+  const initialChord = getChordForBar(
+    prog,
+    0,
+    getArrangementSection(0, structure),
+    params
+  );
 
   const offlineLfoRate =
     exportMode === "seamless-loop"
@@ -4579,6 +5363,12 @@ export async function renderSynthTrackBuffer(
     sharedFilterLfo.start(0);
     sharedFilterLfo.stop(bedStopTime);
   }
+
+  const usesHarmonicSubLayer =
+    params.synthTimbre === "space-organ" ||
+    params.synthTimbre === "vocal-choir" ||
+    params.synthTimbre === "electric-rhodes" ||
+    params.synthTimbre === "kalimba-harp";
 
   // Pad bus + filter + static stereo spread + dynamic climax curve
   const padOscPairs: Array<[OscillatorNode, OscillatorNode]> = [];
@@ -4636,7 +5426,6 @@ export async function renderSynthTrackBuffer(
       padBus.gain.setValueAtTime(effPad * 0.24, 0);
     }
     if (params.sectionTimeline) {
-      const barSec = beatSec * 4;
       for (let bar = 0; bar * barSec < alignedDuration; bar++) {
         const sec = getArrangementSection(bar, structure);
         const on = isInstrumentAudibleInSection("pad", sec, params);
@@ -4650,30 +5439,25 @@ export async function renderSynthTrackBuffer(
     if (reverbSend) padFilter.connect(reverbSend);
 
     const waveBank = getWaveBank(offline);
-    prog.chords[0].forEach((freq, idx) => {
+    initialChord.forEach((freq, idx) => {
       const wave = getTimbreWaveforms(params.synthTimbre, idx);
       const voiceFreq =
         params.synthTimbre === "orbital-bass" && idx < 2 ? freq * 0.5 : freq;
       const oscA = offline.createOscillator();
       const oscB = offline.createOscillator();
       [oscA, oscB].forEach((osc, dIdx) => {
-        const waveType = dIdx === 0 ? wave.primary : wave.secondary;
-        if (waveType === "sawtooth") {
-          osc.setPeriodicWave(waveBank.warmSaw);
-        } else if (waveType === "square") {
-          osc.setPeriodicWave(waveBank.warmOrgan);
-        } else {
-          osc.type = waveType;
-        }
+        applyOscWaveSelection(
+          osc,
+          waveBank,
+          dIdx === 0 ? wave.primaryWave : wave.secondaryWave
+        );
         osc.frequency.setValueAtTime(
-          dIdx === 1 && params.synthTimbre === "space-organ"
-            ? voiceFreq * wave.subMult
-            : voiceFreq,
+          dIdx === 1 && usesHarmonicSubLayer ? voiceFreq * wave.subMult : voiceFreq,
           0
         );
         osc.detune.value = dIdx === 0 ? -wave.detuneSpread : wave.detuneSpread;
         const voiceGain = offline.createGain();
-        voiceGain.gain.value = params.synthTimbre === "fm-bells" ? 0.09 : 0.12;
+        voiceGain.gain.value = wave.voiceGain;
         osc.connect(voiceGain).connect(padBus);
         osc.start(0);
         osc.stop(bedStopTime);
@@ -4697,7 +5481,6 @@ export async function renderSynthTrackBuffer(
       subBus.gain.setValueAtTime(effSub * 0.26, 0);
     }
     if (params.sectionTimeline) {
-      const barSec = beatSec * 4;
       for (let bar = 0; bar * barSec < alignedDuration; bar++) {
         const sec = getArrangementSection(bar, structure);
         const on = isInstrumentAudibleInSection("sub", sec, params);
@@ -4708,7 +5491,7 @@ export async function renderSynthTrackBuffer(
     subFilter.type = "lowpass";
     subFilter.frequency.value = 240;
 
-    subOscs = [prog.chords[0][0] / 2, (prog.chords[0][0] / 2) * 1.004, prog.chords[0][0]].map(
+    subOscs = [initialChord[0] / 2, (initialChord[0] / 2) * 1.004, initialChord[0]].map(
       (f, idx) => {
         const osc = offline.createOscillator();
         osc.type = idx === 2 ? "triangle" : "sine";
@@ -4731,7 +5514,9 @@ export async function renderSynthTrackBuffer(
     let chordIdx = 0;
     const wave = getTimbreWaveforms(params.synthTimbre, 0);
     for (let t = 0; t < alignedDuration - 0.1; t += chordBarSec) {
-      const chord = prog.chords[chordIdx % prog.chords.length];
+      const barIdx = chordIdx * meter.chordBars;
+      const curSec = getArrangementSection(barIdx, structure);
+      const chord = getChordForBar(prog, barIdx, curSec, params);
       if (hasPad) {
         chord.forEach((freq, idx) => {
           const voiceFreq =
@@ -4740,9 +5525,7 @@ export async function renderSynthTrackBuffer(
           if (pair) {
             pair[0].frequency.setTargetAtTime(voiceFreq, t, 0.85);
             pair[1].frequency.setTargetAtTime(
-              params.synthTimbre === "space-organ"
-                ? voiceFreq * wave.subMult
-                : voiceFreq,
+              usesHarmonicSubLayer ? voiceFreq * wave.subMult : voiceFreq,
               t,
               0.85
             );
@@ -4773,7 +5556,6 @@ export async function renderSynthTrackBuffer(
       windBus.gain.setValueAtTime(effWind * 0.18, 0);
     }
     if (params.sectionTimeline) {
-      const barSec = beatSec * 4;
       for (let bar = 0; bar * barSec < alignedDuration; bar++) {
         const sec = getArrangementSection(bar, structure);
         const on = isInstrumentAudibleInSection("wind", sec, params);
@@ -4830,7 +5612,7 @@ export async function renderSynthTrackBuffer(
       : alignedDuration;
   const loopTotalSteps =
     exportMode === "seamless-loop"
-      ? Math.max(32, Math.round(alignedDuration / sixteenthSec))
+      ? Math.max(meter.stepsPerBar16 * 2, Math.round(alignedDuration / sixteenthSec))
       : Math.max(1, Math.floor((stopGridAt - 0.015) / sixteenthSec) + 1);
   const gridStartOffsetSec = 0.012;
 
@@ -4854,13 +5636,19 @@ export async function renderSynthTrackBuffer(
     if (delay) arpFilter.connect(delay);
     const arpPanRouter = createPanRouter(offline, arpBus);
 
+    const waveBank = getWaveBank(offline);
     const seq = buildMelodySequence(
       params.progressionIndex,
       params.arpPatternMode,
       params.melodySeed
     );
     let arpIdx = 0;
-    const isBell = params.synthTimbre === "fm-bells";
+    const timbre = params.synthTimbre;
+    const isBell = timbre === "fm-bells" || timbre === "electric-rhodes";
+    const isPluck = timbre === "kalimba-harp";
+    const isBrass = timbre === "epic-brass";
+    const isChoir = timbre === "vocal-choir";
+    const arpAtk = isPluck ? 0.008 : isBrass || isChoir ? 0.065 : 0.03;
     const customMelody =
       params.useCustomMelodySteps &&
       Array.isArray(params.customMelodySteps) &&
@@ -4870,8 +5658,9 @@ export async function renderSynthTrackBuffer(
         : null;
 
     for (let curStep = 0; curStep < loopTotalSteps; curStep++) {
-      const step16 = curStep % 16;
-      const curStep8 = curStep >> 1;
+      const step16 = curStep % meter.stepsPerBar16;
+      const curStep8 = step16 >> 1;
+      const barIndex = Math.floor(curStep / meter.stepsPerBar16);
       const swingOffsetSec =
         step16 % 2 === 1
           ? sixteenthSec * swing * 0.58
@@ -4883,7 +5672,7 @@ export async function renderSynthTrackBuffer(
       if (customMelody && customMelody.length === 8 && curStep % 2 !== 0) {
         continue;
       }
-      const section = getArrangementSection(Math.floor(curStep / 16), structure);
+      const section = getArrangementSection(barIndex, structure);
       if (!isInstrumentAudibleInSection("arp", section, params)) continue;
       if (!customMelody) {
         if (curStep % 2 !== 0) continue;
@@ -4891,21 +5680,32 @@ export async function renderSynthTrackBuffer(
         if (density === "balanced" && section === "bridge" && curStep8 % 2 === 1) continue;
       }
 
-      let note: { freq: number; label: string };
+      const activeChord = getChordForBar(prog, barIndex, section, params);
+      const pitchMult = getSectionPitchMultiplier(section, barIndex, params);
+      let baseNoteFreq: number;
       if (customMelody) {
         const idx =
-          customMelody[customMelody.length === 8 ? curStep8 % 8 : step16];
+          customMelody[(customMelody.length === 8 ? curStep8 : step16) % customMelody.length];
         if (typeof idx !== "number" || idx < 0) continue;
-        note = prog.scalePool[Math.floor(idx) % prog.scalePool.length];
+        baseNoteFreq =
+          prog.scalePool[Math.floor(idx) % prog.scalePool.length].freq * pitchMult;
       } else {
-        note = seq[arpIdx % seq.length];
+        baseNoteFreq = pickArpNoteFreq(
+          seq,
+          activeChord,
+          arpIdx,
+          barIndex,
+          curStep8,
+          section,
+          params
+        );
       }
       const arpFreq =
         (section === "climax" || (density === "rich" && curStep8 % 4 === 0)) &&
         curStep8 % 2 === 0 &&
-        note.freq * 2 <= 2100
-          ? note.freq * 2
-          : note.freq;
+        baseNoteFreq * 2 <= 2100
+          ? baseNoteFreq * 2
+          : baseNoteFreq;
       const panVal = Math.sin(arpIdx * 0.85) * 0.52;
       arpIdx++;
 
@@ -4914,17 +5714,37 @@ export async function renderSynthTrackBuffer(
       const modGain = offline.createGain();
       const env = offline.createGain();
 
-      osc.type = isBell ? "sine" : "triangle";
+      if (isBrass) osc.setPeriodicWave(waveBank.epicBrass);
+      else if (isChoir) osc.setPeriodicWave(waveBank.vocalChoir);
+      else if (timbre === "electric-rhodes") osc.setPeriodicWave(waveBank.electricRhodes);
+      else if (isPluck) osc.setPeriodicWave(waveBank.kalimbaHarp);
+      else osc.type = isBell ? "sine" : "triangle";
+
       osc.frequency.setValueAtTime(arpFreq, t);
 
       modOsc.type = "sine";
-      modOsc.frequency.setValueAtTime(arpFreq * (isBell ? 3.5 : 2), t);
-      modGain.gain.setValueAtTime(isBell ? 180 : 35, t);
+      modOsc.frequency.setValueAtTime(
+        arpFreq * (timbre === "fm-bells" ? 3.5 : isPluck ? 2.5 : 2),
+        t
+      );
+      modGain.gain.setValueAtTime(
+        timbre === "fm-bells"
+          ? 180
+          : timbre === "electric-rhodes"
+            ? 65
+            : isPluck
+              ? 48
+              : 35,
+        t
+      );
       modGain.gain.exponentialRampToValueAtTime(1, t + 0.8);
       modOsc.connect(modGain).connect(osc.frequency);
 
       env.gain.setValueAtTime(0.0001, t);
-      env.gain.exponentialRampToValueAtTime(isBell ? 0.28 : 0.22, t + 0.03);
+      env.gain.exponentialRampToValueAtTime(
+        isPluck ? 0.3 : isBell ? 0.28 : 0.22,
+        t + arpAtk
+      );
       env.gain.exponentialRampToValueAtTime(0.0001, t + 1.45);
 
       osc.connect(env).connect(arpPanRouter(panVal));
@@ -4948,7 +5768,11 @@ export async function renderSynthTrackBuffer(
       guitarBus.connect(guitarHpf);
       if (delay) guitarBus.connect(delay);
       if (reverbSend) guitarBus.connect(reverbSend);
-      guitarAmpIn = createRockGuitarAmpChain(offline, guitarBus);
+      guitarAmpIn = createRockGuitarAmpChain(
+        offline,
+        guitarBus,
+        params.guitarTone ?? "clean"
+      );
       guitarPanRouter = createPanRouter(offline, guitarAmpIn);
     }
 
@@ -5069,11 +5893,13 @@ export async function renderSynthTrackBuffer(
       }
     }
 
+    let lastBassFreq = 0;
     const acousticOffsets: Record<number, number> = {
       1: 1,
       3: 2,
       4: 4,
       7: 3,
+      9: 2,
     };
     const customBass =
       params.useCustomBassSteps &&
@@ -5085,12 +5911,12 @@ export async function renderSynthTrackBuffer(
       params.useCustomDrumPattern && params.customDrumPattern
         ? params.customDrumPattern
         : null;
+    const drumFillsEnabled = params.drumFills !== false;
 
     for (let gridStep = 0; gridStep < loopTotalSteps; gridStep++) {
-      const step16 = gridStep % 16;
+      const step16 = gridStep % meter.stepsPerBar16;
       const stepInBar = step16 >> 1;
       const isEighthBeat = gridStep % 2 === 0;
-      const gridStep8 = gridStep >> 1;
       const swingOffsetSec =
         step16 % 2 === 1
           ? sixteenthSec * swing * 0.58
@@ -5099,10 +5925,10 @@ export async function renderSynthTrackBuffer(
             : 0;
       const t = gridStartOffsetSec + gridStep * sixteenthSec + swingOffsetSec;
       if (t >= stopGridAt - 0.01) break;
-      const barIndex = Math.floor(gridStep / 16);
+      const barIndex = Math.floor(gridStep / meter.stepsPerBar16);
       const section = getArrangementSection(barIndex, structure);
-      const activeChordIdx = Math.floor(gridStep / 32) % prog.chords.length;
-      const activeChord = prog.chords[activeChordIdx];
+      const activeChord = getChordForBar(prog, barIndex, section, params);
+      const pitchMult = getSectionPitchMultiplier(section, barIndex, params);
       const useStagedEntry =
         !params.sectionTimeline && exportMode === "cinematic" && structure !== "steady";
 
@@ -5114,8 +5940,9 @@ export async function renderSynthTrackBuffer(
         const guitarStartSec = useStagedEntry ? chordBarSec * 0.5 : 0;
         if (t >= guitarStartSec) {
           const rootFreq = activeChord[0];
+          const midBeat = Math.floor(meter.stepsPerBar8 / 2);
           if (section === "bridge" && barIndex % 4 < 2) {
-            if (stepInBar === 0 || stepInBar === 4) {
+            if (stepInBar === 0 || stepInBar === midBeat) {
               scheduleRockGuitarHit(
                 offline,
                 guitarAmpIn,
@@ -5126,7 +5953,7 @@ export async function renderSynthTrackBuffer(
                 { sharedPanRouter: guitarPanRouter }
               );
             }
-          } else if (stepInBar === 0 || stepInBar === 4) {
+          } else if (stepInBar === 0 || stepInBar === midBeat) {
             scheduleRockGuitarHit(
               offline,
               guitarAmpIn,
@@ -5147,13 +5974,19 @@ export async function renderSynthTrackBuffer(
               { sharedPanRouter: guitarPanRouter }
             );
           } else if (
-            (stepInBar === 6 && density !== "minimal") ||
-            ((section === "climax" || density === "rich") && stepInBar === 7 && barIndex % 2 === 1)
+            (stepInBar === meter.stepsPerBar8 - 2 && density !== "minimal") ||
+            ((section === "climax" || density === "rich") &&
+              stepInBar === meter.stepsPerBar8 - 1 &&
+              barIndex % 2 === 1)
           ) {
-            const leadNote =
-              prog.scalePool[
-                (stepInBar + params.melodySeed + barIndex) % prog.scalePool.length
-              ];
+            const leadNote = pickEvolvingScaleNote(
+              prog.scalePool,
+              barIndex,
+              stepInBar,
+              section,
+              params,
+              2
+            );
             scheduleRockGuitarHit(
               offline,
               guitarAmpIn,
@@ -5172,20 +6005,21 @@ export async function renderSynthTrackBuffer(
         acousticGuitarBus &&
         isInstrumentAudibleInSection("acousticGuitar", section, params)
       ) {
-        if (!(density === "minimal" && stepInBar === 7)) {
+        if (!(density === "minimal" && stepInBar >= meter.stepsPerBar8 - 1)) {
           const noteIdx =
-            (section === "climax" || density === "rich") && stepInBar === 6
+            (section === "climax" || density === "rich") &&
+            stepInBar === meter.stepsPerBar8 - 2
               ? 0
               : acousticOffsets[stepInBar];
           if (noteIdx !== undefined) {
-            const mult = stepInBar === 6 ? 4 : 2;
+            const mult = stepInBar === meter.stepsPerBar8 - 2 ? 4 : 2;
             const freq = activeChord[noteIdx % activeChord.length] * mult;
             scheduleAcousticGuitarPluck(
               offline,
               acousticGuitarBus,
               freq,
               t,
-              stepInBar === 6 ? -0.25 : 0.22,
+              stepInBar === meter.stepsPerBar8 - 2 ? -0.25 : 0.22,
               { skipWoodResonance: true, sharedPanRouter: acousticPanRouter }
             );
           }
@@ -5197,6 +6031,7 @@ export async function renderSynthTrackBuffer(
         pianoBus &&
         isInstrumentAudibleInSection("piano", section, params)
       ) {
+        const midBeat = Math.floor(meter.stepsPerBar8 / 2);
         if (stepInBar === 0) {
           const notes =
             section === "climax" || section === "B" || density === "rich"
@@ -5217,7 +6052,7 @@ export async function renderSynthTrackBuffer(
               { skipHammerFilter: true, sharedPanRouter: pianoPanRouter }
             );
           });
-        } else if (stepInBar === 4 && !(section === "bridge" && barIndex % 4 < 2)) {
+        } else if (stepInBar === midBeat && !(section === "bridge" && barIndex % 4 < 2)) {
           schedulePianoNote(
             offline,
             pianoBus,
@@ -5226,7 +6061,7 @@ export async function renderSynthTrackBuffer(
             0.15,
             { skipHammerFilter: true, sharedPanRouter: pianoPanRouter }
           );
-        } else if (density === "rich" && stepInBar === 6) {
+        } else if (density === "rich" && stepInBar === meter.stepsPerBar8 - 2) {
           schedulePianoNote(offline, pianoBus, activeChord[2] * 4, t, -0.18, {
             skipHammerFilter: true,
             sharedPanRouter: pianoPanRouter,
@@ -5237,10 +6072,11 @@ export async function renderSynthTrackBuffer(
       if (bassBus && isInstrumentAudibleInSection("bass", section, params)) {
         const bassStartSec = useStagedEntry ? chordBarSec * 0.25 : 0;
         if (t >= bassStartSec) {
+          const midBeat = Math.floor(meter.stepsPerBar8 / 2);
           if (customBass) {
             const len = customBass.length;
             if (!(len === 8 && !isEighthBeat)) {
-              const bassIdx = len === 8 ? stepInBar : step16;
+              const bassIdx = (len === 8 ? stepInBar : step16) % len;
               const noteIdx = customBass[bassIdx];
               if (typeof noteIdx === "number" && noteIdx >= 0) {
                 const stepDur = len === 8 ? eighthSec : sixteenthSec;
@@ -5249,36 +6085,47 @@ export async function renderSynthTrackBuffer(
                   if (customBass[(bassIdx + k) % len] < 0) holdSteps++;
                   else break;
                 }
-                const note =
-                  prog.scalePool[Math.floor(noteIdx) % prog.scalePool.length];
+                const noteFreq =
+                  prog.scalePool[Math.floor(noteIdx) % prog.scalePool.length].freq *
+                  pitchMult;
                 scheduleBassNote(
                   offline,
                   bassBus,
-                  note.freq,
+                  noteFreq,
                   t,
-                  Math.max(stepDur * 0.9, stepDur * holdSteps * 0.92)
+                  Math.max(stepDur * 0.9, stepDur * holdSteps * 0.92),
+                  { prevFreq: lastBassFreq, bassGlide: params.bassGlide }
                 );
+                lastBassFreq = noteFreq;
               }
             }
           } else if (
             isEighthBeat &&
-            (stepInBar === 0 || stepInBar === 3 || stepInBar === 4 || stepInBar === 6) &&
-            !(density === "minimal" && stepInBar !== 0 && stepInBar !== 4) &&
+            (stepInBar === 0 ||
+              stepInBar === Math.max(2, midBeat - 1) ||
+              stepInBar === midBeat ||
+              stepInBar === meter.stepsPerBar8 - 2) &&
+            !(density === "minimal" && stepInBar !== 0 && stepInBar !== midBeat) &&
             !(section === "bridge" && barIndex % 4 < 2 && stepInBar !== 0)
           ) {
             const freq =
-              stepInBar === 0 || stepInBar === 4
+              stepInBar === 0 || stepInBar === midBeat
                 ? activeChord[0]
-                : stepInBar === 3
+                : stepInBar === Math.max(2, midBeat - 1)
                   ? activeChord[section === "B" || section === "climax" ? 2 : 1]
                   : activeChord[0] * 2;
             const dur =
               section === "bridge" && barIndex % 4 < 2
                 ? eighthSec * 3.4
-                : stepInBar === 3 || stepInBar === 6
+                : stepInBar === Math.max(2, midBeat - 1) ||
+                    stepInBar === meter.stepsPerBar8 - 2
                   ? eighthSec * 0.9
                   : eighthSec * 1.85;
-            scheduleBassNote(offline, bassBus, freq, t, dur);
+            scheduleBassNote(offline, bassBus, freq, t, dur, {
+              prevFreq: lastBassFreq,
+              bassGlide: params.bassGlide,
+            });
+            lastBassFreq = freq;
           }
         }
       }
@@ -5287,7 +6134,8 @@ export async function renderSynthTrackBuffer(
         isEighthBeat &&
         violinBus &&
         isInstrumentAudibleInSection("violin", section, params) &&
-        (stepInBar === 0 || (stepInBar === 4 && density !== "minimal"))
+        (stepInBar === 0 ||
+          (stepInBar === Math.floor(meter.stepsPerBar8 / 2) && density !== "minimal"))
       ) {
         const violinStartSec = useStagedEntry ? chordBarSec * 0.25 : 0;
         const suppressedByPhrase =
@@ -5297,11 +6145,14 @@ export async function renderSynthTrackBuffer(
           (((section === "A" || section === "B") && barIndex % 2 === 1) ||
             (section === "bridge" && barIndex % 4 < 2));
         if (t >= violinStartSec && !suppressedByPhrase) {
-          const phraseIdx = Math.floor(gridStep8 / 4);
-          const note =
-            prog.scalePool[
-              (phraseIdx * 2 + params.melodySeed) % prog.scalePool.length
-            ];
+          const note = pickEvolvingScaleNote(
+            prog.scalePool,
+            barIndex,
+            stepInBar,
+            section,
+            params,
+            0
+          );
           const freq =
             (section === "climax" || density === "rich") && note.freq * 1.5 <= 1180
               ? note.freq * 1.5
@@ -5320,7 +6171,8 @@ export async function renderSynthTrackBuffer(
         fluteBus &&
         isInstrumentAudibleInSection("flute", section, params) &&
         drumNoiseBuffer &&
-        (stepInBar === 2 || (stepInBar === 6 && density !== "minimal"))
+        (stepInBar === 2 ||
+          (stepInBar === meter.stepsPerBar8 - 2 && density !== "minimal"))
       ) {
         const suppressedByPhrase =
           density !== "rich" &&
@@ -5329,12 +6181,15 @@ export async function renderSynthTrackBuffer(
           (section === "A" || section === "B") &&
           barIndex % 2 === 0;
         if (!suppressedByPhrase) {
-          const phraseIdx = Math.floor(gridStep8 / 4);
           const offset = section === "climax" ? 2 : section === "B" ? 1 : 0;
-          const note =
-            prog.scalePool[
-              (phraseIdx * 3 + 1 + offset + params.melodySeed) % prog.scalePool.length
-            ];
+          const note = pickEvolvingScaleNote(
+            prog.scalePool,
+            barIndex,
+            stepInBar,
+            section,
+            params,
+            offset + 1
+          );
           const targetDur = eighthSec * (section === "bridge" ? 3.0 : 2.4);
           const maxDur = Math.max(0.45, Math.min(targetDur, alignedDuration - t - 0.1));
           scheduleFluteNote(
@@ -5357,7 +6212,12 @@ export async function renderSynthTrackBuffer(
       if (
         drumsBus &&
         isInstrumentAudibleInSection("drums", section, params) &&
-        (customDrums || (isEighthBeat && !(density === "minimal" && stepInBar % 2 === 1)))
+        (customDrums ||
+          params.rhythmStyle === "trap" ||
+          (drumFillsEnabled &&
+            barIndex % 4 === 3 &&
+            step16 >= meter.stepsPerBar16 - 4) ||
+          (isEighthBeat && !(density === "minimal" && stepInBar % 2 === 1)))
       ) {
         const drumsStartSec = useStagedEntry ? chordBarSec * 0.5 : 0;
         if (t >= drumsStartSec) {
@@ -5369,18 +6229,21 @@ export async function renderSynthTrackBuffer(
               customDrums,
               step16,
               t,
-              section
+              section,
+              meter.stepsPerBar16
             );
-          } else if (isEighthBeat) {
-            scheduleDrumStepForStyle(
+          } else {
+            scheduleDrumStep16ForStyle(
               offline,
               drumsBus,
-              null,
               params.rhythmStyle,
-              stepInBar,
+              step16,
               barIndex,
               t,
-              section
+              section,
+              meter.stepsPerBar16,
+              drumFillsEnabled,
+              density
             );
           }
         }
@@ -5409,12 +6272,13 @@ export async function renderSynthTrackBuffer(
     let sonarIdx = 0;
 
     for (let t = beatSec * 2; t < stopSonarAt; t += sonarStepSec) {
-      const barIdx = Math.floor(t / (beatSec * 4));
+      const barIdx = Math.floor(t / barSec);
       const sonarSection = getArrangementSection(barIdx, structure);
       if (!isInstrumentAudibleInSection("sonar", sonarSection, params)) {
         sonarIdx++;
         continue;
       }
+      const mult = getSectionPitchMultiplier(sonarSection, barIdx, params);
       const note = prog.scalePool[(sonarIdx * 3) % prog.scalePool.length];
       const pan = (sonarIdx % 2 === 0 ? -1 : 1) * 0.65;
       sonarIdx++;
@@ -5423,8 +6287,8 @@ export async function renderSynthTrackBuffer(
       const env = offline.createGain();
 
       osc.type = "sine";
-      osc.frequency.setValueAtTime(note.freq * 1.5, t);
-      osc.frequency.exponentialRampToValueAtTime(note.freq * 1.49, t + 2.4);
+      osc.frequency.setValueAtTime(note.freq * mult * 1.5, t);
+      osc.frequency.exponentialRampToValueAtTime(note.freq * mult * 1.49, t + 2.4);
 
       env.gain.setValueAtTime(0.0001, t);
       env.gain.exponentialRampToValueAtTime(0.22, t + 0.06);
@@ -5652,6 +6516,16 @@ export async function renderTrackStemsZip(
     activeStems.length > 0 ? activeStems : [STEM_DEFINITIONS[0]];
   const entries: ZipEntryInput[] = [];
   const filenames: string[] = [];
+  const safeDurationTarget = finiteNum(targetDurationSeconds, 30, 4, 180);
+  const exportMode: ExportMode =
+    rawExportMode === "cinematic" ? "cinematic" : "seamless-loop";
+  const safeStemFormat: AudioExportFormat =
+    stemFormat === "mp3" ||
+    stemFormat === "opus-webm" ||
+    stemFormat === "wav" ||
+    stemFormat === "flac"
+      ? stemFormat
+      : "mp3";
 
   for (let i = 0; i < stemsToRender.length; i++) {
     const stem = stemsToRender[i];
@@ -5662,27 +6536,52 @@ export async function renderTrackStemsZip(
       soloedInstruments: [stem.id],
       mutedInstruments: [],
     };
-    const rendered = await renderSynthTrackBuffer(
-      soloParams,
-      targetDurationSeconds,
-      rawExportMode,
-      stemFormat
-    );
-    const packaged = await packageOptimizedAudio(
-      rendered.audioBuffer,
-      rendered.exportMode,
-      rendered.exportFormat
-    );
-    const bytes = new Uint8Array(await packaged.blob.arrayBuffer());
-    URL.revokeObjectURL(packaged.audioUrl);
 
+    let stemBlob: Blob | null = null;
+    let stemExt: string = safeStemFormat === "opus-webm" ? "webm" : safeStemFormat;
+
+    if (safeStemFormat !== "opus-webm") {
+      const directWorker = await renderAndPackageInWorker(
+        soloParams,
+        safeDurationTarget,
+        exportMode,
+        safeStemFormat,
+        { omitFloatBuffers: true }
+      );
+      if (directWorker) {
+        stemBlob = directWorker.blob;
+        stemExt = directWorker.fileExtension;
+        URL.revokeObjectURL(directWorker.audioUrl);
+      }
+    }
+
+    if (!stemBlob) {
+      const rendered = await renderSynthTrackBuffer(
+        soloParams,
+        safeDurationTarget,
+        exportMode,
+        safeStemFormat,
+        safeStemFormat !== "opus-webm" ? { skipWorker: true } : undefined
+      );
+      const packaged = await packageOptimizedAudio(
+        rendered.audioBuffer,
+        rendered.exportMode,
+        rendered.exportFormat
+      );
+      stemBlob = packaged.blob;
+      stemExt = packaged.fileExtension;
+      URL.revokeObjectURL(packaged.audioUrl);
+    }
+
+    const bytes = new Uint8Array(await stemBlob.arrayBuffer());
     const idxPrefix = String(i + 1).padStart(2, "0");
-    const filename = `${idxPrefix}-${stem.slug}.${packaged.fileExtension}`;
+    const filename = `${idxPrefix}-${stem.slug}.${stemExt}`;
     entries.push({ filename, data: bytes });
     filenames.push(filename);
     onProgress?.(i + 1, stemsToRender.length, stem.label);
   }
 
+  const { buildUncompressedZipBlob } = await import("./zipBuilder");
   return {
     blob: buildUncompressedZipBlob(entries),
     stemCount: entries.length,
