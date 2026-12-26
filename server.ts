@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
@@ -228,14 +229,33 @@ async function generatePromptArrangementWithRetry(
 }
 
 async function createServer() {
+  const isProduction =
+    process.env.NODE_ENV === "production" ||
+    process.argv.includes("--production");
+
   const app = express();
+  // Atrás de um proxy (Cloud Run, AI Studio), o IP do visitante vem em
+  // X-Forwarded-For. Use TRUST_PROXY=0 se o servidor ficar exposto direto.
+  app.set("trust proxy", Number(process.env.TRUST_PROXY ?? 1));
   app.use(express.json({ limit: "64kb" }));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
   });
 
-  app.post("/api/interpret-prompt", async (req, res) => {
+  const interpretLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: Number(process.env.PROMPT_RATE_LIMIT) || 10,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: {
+      error:
+        "Muitos pedidos à IA em pouco tempo. Aguarde um minuto ou use \"Criar Música Agora\" (Motor Local).",
+      code: "RATE_LIMITED",
+    },
+  });
+
+  app.post("/api/interpret-prompt", interpretLimiter, async (req, res) => {
     const rawPrompt =
       typeof req.body?.prompt === "string" ? req.body.prompt.trim() : "";
     const currentSeed = Number.isFinite(Number(req.body?.currentSeed))
@@ -390,7 +410,7 @@ async function createServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProduction) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -407,7 +427,7 @@ async function createServer() {
 
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, "0.0.0.0", () => {
-    console.log(`Music Studio server listening on http://0.0.0.0:${port}`);
+    console.log(`Estúdio Musical em http://0.0.0.0:${port} (${isProduction ? "produção" : "desenvolvimento"})`);
   });
 }
 
