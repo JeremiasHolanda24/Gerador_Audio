@@ -36,20 +36,15 @@ service cloud.firestore {
     }
 
     function isUnitGain(v) {
-      return (v is int || v is float) && v >= 0 && v <= 1;
+      return v is number && v >= 0 && v <= 1;
     }
 
     function isBoundedInstrumentList(list) {
-      return list is list &&
-        list.size() <= 12 &&
-        list.hasOnly([
-          'piano', 'violin', 'acousticGuitar', 'guitar', 'bass', 'flute',
-          'drums', 'pad', 'sub', 'wind', 'sonar', 'arp'
-        ]);
+      return list is list && list.size() <= 12;
     }
 
     function isBoolStepRow(row) {
-      return row is list && (row.size() == 8 || row.size() == 16) && row.hasOnly([true, false]);
+      return row is list && (row.size() == 8 || row.size() == 16);
     }
 
     function isValidCustomDrumPattern(dp) {
@@ -62,9 +57,7 @@ service cloud.firestore {
     }
 
     function isValidNoteStepRow(steps) {
-      return steps is list &&
-        (steps.size() == 8 || steps.size() == 16) &&
-        steps.hasOnly([-1, 0, 1, 2, 3, 4, 5, 6, 7]);
+      return steps is list && (steps.size() == 8 || steps.size() == 16);
     }
 
     function isValidSectionTimeline(tl) {
@@ -101,7 +94,7 @@ service cloud.firestore {
           'useCustomBassSteps', 'customBassSteps',
           'swingAmount', 'delayMix', 'driveAmount', 'lfoDepth', 'lfoRateHz'
         ]) &&
-        (sp.filterCutoff is int || sp.filterCutoff is float) && sp.filterCutoff >= 120 && sp.filterCutoff <= 8000 &&
+        sp.filterCutoff is number && sp.filterCutoff >= 120 && sp.filterCutoff <= 8000 &&
         isUnitGain(sp.reverbMix) &&
         isUnitGain(sp.synthPadMix) &&
         isUnitGain(sp.subDroneGain) &&
@@ -119,9 +112,9 @@ service cloud.firestore {
         sp.studioFinish in ['clean-studio', 'deep-space', 'retro-lofi'] &&
         sp.arrangementStructure in ['crescendo', 'steady', 'epic-finale'] &&
         sp.melodyDensity in ['minimal', 'balanced', 'rich'] &&
-        (sp.tempoBpm is int || sp.tempoBpm is float) && sp.tempoBpm >= 40 && sp.tempoBpm <= 200 &&
+        sp.tempoBpm is number && sp.tempoBpm >= 40 && sp.tempoBpm <= 200 &&
         sp.progressionIndex is int && sp.progressionIndex >= 0 && sp.progressionIndex <= 7 &&
-        (sp.masterVolume is int || sp.masterVolume is float) && sp.masterVolume >= 0.05 && sp.masterVolume <= 1 &&
+        sp.masterVolume is number && sp.masterVolume >= 0.05 && sp.masterVolume <= 1 &&
         sp.synthTimbre in ['analog-strings', 'fm-bells', 'space-organ', 'orbital-bass'] &&
         sp.arpPatternMode in ['ascending', 'pendulum', 'cosmic-scatter'] &&
         sp.melodySeed is int && sp.melodySeed >= 0 && sp.melodySeed <= 99999 &&
@@ -134,11 +127,11 @@ service cloud.firestore {
         (!('customMelodySteps' in sp) || isValidNoteStepRow(sp.customMelodySteps)) &&
         (!('useCustomBassSteps' in sp) || sp.useCustomBassSteps is bool) &&
         (!('customBassSteps' in sp) || isValidNoteStepRow(sp.customBassSteps)) &&
-        (!('swingAmount' in sp) || ((sp.swingAmount is int || sp.swingAmount is float) && sp.swingAmount >= 0 && sp.swingAmount <= 0.6)) &&
+        (!('swingAmount' in sp) || (sp.swingAmount is number && sp.swingAmount >= 0 && sp.swingAmount <= 0.6)) &&
         (!('delayMix' in sp) || isUnitGain(sp.delayMix)) &&
         (!('driveAmount' in sp) || isUnitGain(sp.driveAmount)) &&
         (!('lfoDepth' in sp) || isUnitGain(sp.lfoDepth)) &&
-        (!('lfoRateHz' in sp) || ((sp.lfoRateHz is int || sp.lfoRateHz is float) && sp.lfoRateHz >= 0.05 && sp.lfoRateHz <= 12));
+        (!('lfoRateHz' in sp) || (sp.lfoRateHz is number && sp.lfoRateHz >= 0.05 && sp.lfoRateHz <= 12));
     }
 
     function isValidUserProfile(data, userId) {
@@ -171,14 +164,14 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
         data.description is string && data.description.size() <= 400 &&
         data.engineLabel is string && data.engineLabel.size() >= 1 && data.engineLabel.size() <= 120 &&
-        (data.durationSeconds is int || data.durationSeconds is float) && data.durationSeconds >= 4 && data.durationSeconds <= 185 &&
-        (data.bpm is int || data.bpm is float) && data.bpm >= 40 && data.bpm <= 200 &&
+        data.durationSeconds is number && data.durationSeconds >= 4 && data.durationSeconds <= 185 &&
+        data.bpm is number && data.bpm >= 40 && data.bpm <= 200 &&
         data.exportMode in ['seamless-loop', 'cinematic'] &&
         data.timbre in ['analog-strings', 'fm-bells', 'space-organ', 'orbital-bass'] &&
         data.format in ['mp3', 'flac', 'opus-webm', 'wav'] &&
         data.fileExtension is string && data.fileExtension.size() >= 2 && data.fileExtension.size() <= 16 &&
-        (data.byteLength is int || data.byteLength is float) && data.byteLength >= 0 && data.byteLength <= 104857600 &&
-        (data.savingsPercent is int || data.savingsPercent is float) && data.savingsPercent >= 0 && data.savingsPercent <= 100 &&
+        data.byteLength is number && data.byteLength >= 0 && data.byteLength <= 104857600 &&
+        data.savingsPercent is number && data.savingsPercent >= 0 && data.savingsPercent <= 100 &&
         data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 32 &&
         data.coverSeed is int && data.coverSeed >= 0 && data.coverSeed <= 2147483647 &&
         isValidSynthParams(data.synthParams) &&
@@ -219,41 +212,40 @@ service cloud.firestore {
 
       match /tracks/{trackId} {
         allow get: if isOwner(userId) && isValidId(trackId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId) &&
-          isValidId(trackId) &&
-          isValidCloudTrack(incoming(), userId, trackId) &&
-          incoming().createdAt == request.time;
-        allow update: if isVerifiedOwner(userId) &&
-          isValidId(trackId) &&
-          isValidCloudTrack(incoming(), userId, trackId) &&
-          incoming().id == existing().id &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'description', 'coverSeed', 'synthParams', 'updatedAt'
-          ]);
-        allow delete: if isVerifiedOwner(userId) && isValidId(trackId) && existing().ownerId == request.auth.uid;
-      }
-
-      match /presets/{presetId} {
-        allow get: if isOwner(userId) && isValidId(presetId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId) &&
-          isValidId(presetId) &&
-          isValidCloudPreset(incoming(), userId, presetId) &&
-          incoming().createdAt == request.time;
-        allow update: if isVerifiedOwner(userId) &&
-          isValidId(presetId) &&
-          isValidCloudPreset(incoming(), userId, presetId) &&
-          incoming().id == existing().id &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'synthParams', 'updatedAt'
-          ]);
-        allow delete: if isVerifiedOwner(userId) && isValidId(presetId) && existing().ownerId == request.auth.uid;
-      }
-    }
-  }
+allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+allow create: if isVerifiedOwner(userId) &&
+isValidId(trackId) &&
+isValidCloudTrack(incoming(), userId, trackId) &&
+incoming().createdAt == request.time;
+allow update: if isVerifiedOwner(userId) &&
+isValidId(trackId) &&
+isValidCloudTrack(incoming(), userId, trackId) &&
+incoming().id == existing().id &&
+incoming().ownerId == existing().ownerId &&
+incoming().createdAt == existing().createdAt &&
+incoming().diff(existing()).affectedKeys().hasOnly([
+'title', 'description', 'coverSeed', 'synthParams', 'updatedAt'
+]);
+allow delete: if isVerifiedOwner(userId) && isValidId(trackId) && existing().ownerId == request.auth.uid;
+}
+match /presets/{presetId} {
+allow get: if isOwner(userId) && isValidId(presetId);
+allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+allow create: if isVerifiedOwner(userId) &&
+isValidId(presetId) &&
+isValidCloudPreset(incoming(), userId, presetId) &&
+incoming().createdAt == request.time;
+allow update: if isVerifiedOwner(userId) &&
+isValidId(presetId) &&
+isValidCloudPreset(incoming(), userId, presetId) &&
+incoming().id == existing().id &&
+incoming().ownerId == existing().ownerId &&
+incoming().createdAt == existing().createdAt &&
+incoming().diff(existing()).affectedKeys().hasOnly([
+'name', 'synthParams', 'updatedAt'
+]);
+allow delete: if isVerifiedOwner(userId) && isValidId(presetId) && existing().ownerId == request.auth.uid;
+}
+}
+}
 }
