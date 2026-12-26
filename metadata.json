@@ -1,6 +1,6 @@
 {
-  "name": "Solaris — Trilha Sonora Espacial",
-  "description": "Tela inicial interativa do jogo Solaris com sintetizador espacial em tempo real e gerador gratuito de música tema em WAV.",
+  "name": "Estúdio Musical",
+  "description": "Crie músicas no navegador com sintetizador em tempo real e exporte em MP3, FLAC, Opus, WAV, MIDI ou stems.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

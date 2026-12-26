@@ -133,7 +133,7 @@ export const AudioSpectrumCanvas = memo(function AudioSpectrumCanvas({
       ref={canvasRef}
       style={{ height: `${height}px` }}
       className="w-full block"
-      aria-label="Espectro sonoro da trilha de Solaris"
+      aria-label="Espectro sonoro da música"
     />
   );
 });
